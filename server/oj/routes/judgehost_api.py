@@ -14,7 +14,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
 
-from .. import config, judging, testcases
+from .. import config, executables, judging, testcases
 from ..db import get_db, now, transaction
 
 security = HTTPBasic(auto_error=False)
@@ -52,13 +52,19 @@ async def _form(request: Request) -> dict:
     return {k: v for k, v in form.items() if isinstance(v, str)}
 
 
-def _get_judging(conn: sqlite3.Connection, hostname: str, judgingid: int) -> sqlite3.Row:
-    j = conn.execute("SELECT * FROM judgings WHERE id = ?", (judgingid,)).fetchone()
+def _resolve_judging(conn: sqlite3.Connection, hostname: str, target_id: int) -> tuple[sqlite3.Row, int | None]:
+    """Resolve either a DOMjudge 9.0 judgetaskid or a legacy judging_id."""
+    jt = conn.execute("SELECT judging_id, testcase_id FROM judgetasks WHERE id = ?", (target_id,)).fetchone()
+    if jt is not None:
+        j = conn.execute("SELECT * FROM judgings WHERE id = ?", (jt["judging_id"],)).fetchone()
+        if j is not None and j["judgehost"] == hostname:
+            return j, jt["testcase_id"]
+    j = conn.execute("SELECT * FROM judgings WHERE id = ?", (target_id,)).fetchone()
     if j is None:
-        raise HTTPException(404, f"judging {judgingid} not found")
+        raise HTTPException(404, f"judging/judgetask {target_id} not found")
     if j["judgehost"] != hostname:
-        raise HTTPException(400, f"judging {judgingid} is not assigned to {hostname}")
-    return j
+        raise HTTPException(400, f"judging {target_id} is not assigned to {hostname}")
+    return j, None
 
 
 # --------------------------------------------------------------------------- general
@@ -80,6 +86,8 @@ def info():
 
 
 JUDGEHOST_CONFIG = {
+    "memory_limit": 2097152,
+    "output_limit": config.DEFAULT_OUTPUT_LIMIT_KB,
     "script_timelimit": 30,
     "script_memory_limit": 2097152,
     "script_filesize_limit": 2621440,
@@ -91,6 +99,7 @@ JUDGEHOST_CONFIG = {
     "update_judging_seconds": 0,
     "lazy_eval_results": 1,
     "timelimit_overshoot": "0s",
+    "enable_internal_error_disable": 0,
 }
 
 
@@ -122,6 +131,15 @@ def languages():
 # --------------------------------------------------------------------------- judgehosts
 
 
+@router.get("/judgehosts")
+def list_judgehosts(conn: sqlite3.Connection = Depends(get_db)):
+    rows = conn.execute("SELECT hostname, active, polltime FROM judgehosts ORDER BY hostname").fetchall()
+    return [
+        {"hostname": r["hostname"], "enabled": bool(r["active"]), "polltime": r["polltime"]}
+        for r in rows
+    ]
+
+
 @router.post("/judgehosts")
 async def register_judgehost(request: Request, conn: sqlite3.Connection = Depends(get_db)):
     form = await _form(request)
@@ -144,8 +162,13 @@ async def register_judgehost(request: Request, conn: sqlite3.Connection = Depend
             conn.execute("UPDATE judgings SET valid = 0, ended_at = ?, error = 'judgehost restarted' WHERE id = ?",
                          (now(), r["id"]))
             conn.execute("UPDATE submissions SET result = 'PD' WHERE id = ? AND result = 'JG'", (r["submission_id"],))
-            returned.append({"jobid": r["id"], "judgingid": r["id"], "submitid": r["submission_id"],
-                             "cid": config.ARCHIVE_CID})
+            returned.append({
+                "jobid": r["id"],
+                "judgingid": r["id"],
+                "judgetaskid": r["id"],
+                "submitid": r["submission_id"],
+                "cid": config.ARCHIVE_CID,
+            })
     return returned
 
 
@@ -166,21 +189,139 @@ def next_judging(hostname: str, conn: sqlite3.Connection = Depends(get_db)):
     return judging.assign_next(conn, hostname)
 
 
+@router.post("/judgehosts/fetch-work")
+async def fetch_work(request: Request, conn: sqlite3.Connection = Depends(get_db)):
+    """DOMjudge 8.3+/9.0 work-fetching endpoint returning JudgeTask items."""
+    form = await _form(request)
+    hostname = (form.get("hostname") or request.query_params.get("hostname") or "").strip()
+    if not hostname:
+        raise HTTPException(400, "hostname required")
+    job = judging.assign_next(conn, hostname)
+    if job is None:
+        return []
+
+    lang = config.LANGUAGES[job["langid"]]
+    compile_cfg = json.dumps({
+        "script_timelimit": JUDGEHOST_CONFIG["script_timelimit"],
+        "script_memory_limit": JUDGEHOST_CONFIG["script_memory_limit"],
+        "script_filesize_limit": JUDGEHOST_CONFIG["script_filesize_limit"],
+        "language_extensions": lang["extensions"],
+        "filter_compiler_files": True,
+        "hash": executables.get_immutable_hash(job["compile_script"]),
+    })
+    run_cfg = json.dumps({
+        "time_limit": job["maxruntime"],
+        "memory_limit": job["memlimit"],
+        "output_limit": job["outputlimit"],
+        "process_limit": JUDGEHOST_CONFIG["process_limit"],
+        "overshoot": 0,
+        "entry_point": None,
+        "pass_limit": None,
+        "hash": executables.get_immutable_hash(job["run"]),
+    })
+    compare_cfg = json.dumps({
+        "script_timelimit": JUDGEHOST_CONFIG["script_timelimit"],
+        "script_memory_limit": JUDGEHOST_CONFIG["script_memory_limit"],
+        "script_filesize_limit": JUDGEHOST_CONFIG["script_filesize_limit"],
+        "memory_limit": JUDGEHOST_CONFIG["script_memory_limit"],
+        "output_limit": JUDGEHOST_CONFIG["output_storage_limit"],
+        "compare_args": "",
+        "combined_run_compare": False,
+        "hash": executables.get_immutable_hash(job["compare"]),
+    })
+
+    tasks = []
+    with transaction(conn):
+        for tc in job["testcases"].values():
+            cur = conn.execute(
+                "INSERT INTO judgetasks (judging_id, testcase_id) VALUES (?, ?)",
+                (job["judgingid"], tc["testcaseid"]),
+            )
+            jtid = cur.lastrowid
+            tasks.append({
+                "judgetaskid": jtid,
+                "type": "judging_run",
+                "priority": 0,
+                "jobid": str(job["judgingid"]),
+                "uuid": f"ojoj-j{job['judgingid']}",
+                "submitid": str(job["submitid"]),
+                "contestid": str(job["cid"]),
+                "compile_script_id": job["compile_script"],
+                "run_script_id": job["run"],
+                "compare_script_id": job["compare"],
+                "compile_config": compile_cfg,
+                "run_config": run_cfg,
+                "compare_config": compare_cfg,
+                "testcase_id": str(tc["testcaseid"]),
+                "testcase_hash": f"{tc['md5sum_input']}_{tc['md5sum_output']}",
+            })
+    return tasks
+
+
+@router.get("/judgehosts/get_version_commands/{version_id}")
+def get_version_commands(version_id: str):
+    return {
+        "compiler_version_command": None,
+        "runner_version_command": None,
+    }
+
+
+@router.get("/judgehosts/get_files/source/{cid}/{submitid}")
+@router.get("/judgehosts/get_files/source/{submitid}")
+def get_files_source(submitid: int, cid: str = "1", conn: sqlite3.Connection = Depends(get_db)):
+    sub = conn.execute("SELECT id, language, source FROM submissions WHERE id = ?", (submitid,)).fetchone()
+    if sub is None:
+        raise HTTPException(404, "submission not found")
+    lang = config.LANGUAGES[sub["language"]]
+    src = sub["source"].encode("utf-8")
+    return [{
+        "filename": lang["filename"],
+        "content": base64.b64encode(src).decode("ascii"),
+        "is_executable": False,
+    }]
+
+
+@router.get("/judgehosts/get_files/testcase/{testcaseid}")
+def get_files_testcase(testcaseid: int, conn: sqlite3.Connection = Depends(get_db)):
+    tc = conn.execute("SELECT * FROM testcases WHERE id = ?", (testcaseid,)).fetchone()
+    if tc is None:
+        raise HTTPException(404, "testcase not found")
+    inp = testcases.read(tc["problem_id"], tc["id"], "input")
+    out = testcases.read(tc["problem_id"], tc["id"], "output")
+    return [
+        {"filename": "input", "content": base64.b64encode(inp).decode("ascii")},
+        {"filename": "output", "content": base64.b64encode(out).decode("ascii")},
+    ]
+
+
+@router.get("/judgehosts/get_files/{kind}/{execid}")
+def get_files_executable(kind: str, execid: str):
+    script = executables.get_script(execid)
+    if script is None:
+        raise HTTPException(404, f"executable '{execid}' not found")
+    return [{
+        "filename": "run",
+        "content": base64.b64encode(script.encode("utf-8")).decode("ascii"),
+        "is_executable": True,
+    }]
+
+
 @router.put("/judgehosts/update-judging/{hostname}/{judgingid}")
 async def update_judging(hostname: str, judgingid: int, request: Request, conn: sqlite3.Connection = Depends(get_db)):
     form = await _form(request)
     compile_success = form.get("compile_success")
     output_compile = _b64decode(form.get("output_compile"))
     with transaction(conn):
-        j = _get_judging(conn, hostname, judgingid)
+        j, _ = _resolve_judging(conn, hostname, judgingid)
+        jid = j["id"]
         if compile_success is not None:
             ok = 1 if compile_success in ("1", "true") else 0
             conn.execute(
                 "UPDATE judgings SET compile_success = ?, output_compile = ? WHERE id = ?",
-                (ok, output_compile, judgingid),
+                (ok, output_compile, jid),
             )
             if j["valid"] and j["ended_at"] is None:
-                j = conn.execute("SELECT * FROM judgings WHERE id = ?", (judgingid,)).fetchone()
+                j = conn.execute("SELECT * FROM judgings WHERE id = ?", (jid,)).fetchone()
                 if not ok:
                     judging.finish(conn, j, "CE")
                 else:
@@ -210,15 +351,19 @@ async def add_judging_run(hostname: str, judgingid: int, request: Request, conn:
         runs = [form]
 
     with transaction(conn):
-        j = _get_judging(conn, hostname, judgingid)
+        j, default_tcid = _resolve_judging(conn, hostname, judgingid)
+        jid = j["id"]
         if not j["valid"] or j["ended_at"] is not None:
             # Judging was invalidated (rejudge) or already decided: ignore further runs.
             return {"judging_valid": bool(j["valid"]), "finished": j["ended_at"] is not None}
         for run in runs:
-            try:
-                tcid = int(run["testcaseid"])
-            except (KeyError, ValueError):
+            raw_tcid = run.get("testcaseid") or default_tcid
+            if raw_tcid is None:
                 raise HTTPException(400, "testcaseid missing")
+            try:
+                tcid = int(raw_tcid)
+            except ValueError:
+                raise HTTPException(400, "invalid testcaseid")
             runresult = str(run.get("runresult", "")).strip()
             if runresult not in config.RUNRESULT_MAP:
                 raise HTTPException(400, f"invalid runresult '{runresult}'")
@@ -226,20 +371,23 @@ async def add_judging_run(hostname: str, judgingid: int, request: Request, conn:
                 runtime = float(run.get("runtime") or 0)
             except ValueError:
                 runtime = 0.0
-            meta = _b64decode(run.get("output_metadata"))
+            meta = _b64decode(run.get("output_metadata") or run.get("metadata"))
             memory_kb = _memory_kb_from_metadata(meta)
             if memory_kb is None and run.get("memory_kb"):
                 memory_kb = int(run["memory_kb"])
             conn.execute(
                 "INSERT OR REPLACE INTO judging_runs (judging_id, testcase_id, runresult, runtime, memory_kb,"
                 " output_error, output_system, output_diff, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (judgingid, tcid, runresult, runtime, memory_kb,
+                (jid, tcid, runresult, runtime, memory_kb,
                  _b64decode(run.get("output_error"))[:65536],
                  _b64decode(run.get("output_system"))[:65536],
                  _b64decode(run.get("output_diff"))[:65536],
                  now()),
             )
         result = judging.try_finalize(conn, j)
+    if default_tcid is not None:
+        # DOMjudge 9.0 expects a falsy body ("0") when no more testcases are needed (lazy eval)
+        return 0 if result is not None else 1
     return {"judging_valid": True, "finished": result is not None, "result": result}
 
 
@@ -249,15 +397,44 @@ async def internal_error(request: Request, conn: sqlite3.Connection = Depends(ge
     description = form.get("description", "internal error")
     log = _b64decode(form.get("judgehostlog"))
     judgingid = form.get("judgingid")
+    judgetaskid = form.get("judgetaskid")
+    disabled_raw = form.get("disabled", "")
+    hostname = None
+    if disabled_raw:
+        try:
+            disabled = json.loads(disabled_raw)
+            if isinstance(disabled, dict):
+                hostname = disabled.get("hostname")
+        except json.JSONDecodeError:
+            pass
     with transaction(conn):
-        if judgingid and judgingid.isdigit():
+        j = None
+        if judgetaskid and judgetaskid.isdigit():
+            jt = conn.execute("SELECT judging_id FROM judgetasks WHERE id = ?", (int(judgetaskid),)).fetchone()
+            if jt is not None:
+                j = conn.execute("SELECT * FROM judgings WHERE id = ?", (jt["judging_id"],)).fetchone()
+        if j is None and judgingid and judgingid.isdigit():
             j = conn.execute("SELECT * FROM judgings WHERE id = ?", (int(judgingid),)).fetchone()
-            if j is not None and j["valid"] and j["ended_at"] is None:
-                judging.finish(conn, j, "IE", error=f"{description}\n\n{log}"[:65536])
+        if j is None and hostname:
+            j = conn.execute(
+                "SELECT * FROM judgings WHERE judgehost = ? AND valid = 1 AND ended_at IS NULL ORDER BY id DESC LIMIT 1",
+                (hostname,),
+            ).fetchone()
+        if j is not None and j["valid"] and j["ended_at"] is None:
+            judging.finish(conn, j, "IE", error=f"{description}\n\n{log}"[:65536])
     return 0
 
 
 # --------------------------------------------------------------------------- files
+
+
+@router.get("/executables/{execid}")
+def get_executable(execid: str):
+    res = executables.get_executable(execid)
+    if res is None:
+        raise HTTPException(404, f"executable '{execid}' not found")
+    data, _ = res
+    return JSONResponse(base64.b64encode(data).decode("ascii"))
 
 
 @router.get("/testcases/{testcaseid}/file/{kind}")

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import sqlite3
 
-from . import config
+from . import config, executables
 from .db import now, transaction
 
 
@@ -58,9 +58,9 @@ def assign_next(conn: sqlite3.Connection, hostname: str) -> dict | None:
         "compare_args": "",
         "compile_script": sub["language"],
         "combined_run_compare": False,
-        "compare_md5sum": None,
-        "run_md5sum": None,
-        "compile_script_md5sum": None,
+        "compare_md5sum": executables.get_md5("compare"),
+        "run_md5sum": executables.get_md5("run"),
+        "compile_script_md5sum": executables.get_md5(sub["language"]),
         "judgingid": judging_id,
         "testcases": {
             str(i): {

@@ -11,13 +11,14 @@ from datetime import date, timedelta
 from fastapi import APIRouter, Depends, Form, HTTPException, Request
 from fastapi.responses import JSONResponse, RedirectResponse
 
-from .. import config, judging, testcases
+from .. import config, db, judging, testcases
 from ..db import get_db, now
 from ..markdown_render import render_markdown
 from ..security import (
     current_user,
     flash,
     hash_password,
+    needs_rehash,
     require_user,
     verify_password,
 )
@@ -285,7 +286,7 @@ def gravatar_url(email: str, username: str, size: int = 160) -> str:
 
 
 def build_streak_data(conn: sqlite3.Connection, user_id: int) -> dict:
-    today = date.today()
+    today = db.today()
     start_365 = today - timedelta(days=364)
     # Align grid start to Sunday (weekday(): Mon=0..Sun=6 -> (weekday()+1)%7 days since Sunday)
     grid_start = start_365 - timedelta(days=(start_365.weekday() + 1) % 7)
@@ -517,6 +518,8 @@ def login(request: Request, username: str = Form(...), password: str = Form(...)
     if row is None or not verify_password(password, row["password_hash"]):
         flash(request, "아이디 또는 비밀번호가 올바르지 않습니다.", "error")
         return render(request, conn, "login.html", next=_safe_next(next), username=username)
+    if needs_rehash(row["password_hash"]):
+        conn.execute("UPDATE users SET password_hash = ? WHERE id = ?", (hash_password(password), row["id"]))
     request.session["uid"] = row["id"]
     return RedirectResponse(_safe_next(next), status_code=303)
 

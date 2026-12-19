@@ -1,7 +1,7 @@
 FROM python:3.13-slim
 
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends g++ \
+    && apt-get install -y --no-install-recommends g++ tzdata \
     && rm -rf /var/lib/apt/lists/* \
     && useradd -r -s /usr/sbin/nologin judge-runner
 
@@ -9,6 +9,7 @@ WORKDIR /app/judge
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
+    TZ=Asia/Seoul \
     OJ_API_URL=http://server:8000/api/v4 \
     OJ_RESTAPI_SECRET=/data/restapi.secret
 

@@ -170,6 +170,18 @@ docker compose down
 - 포트 변경이 필요하면 `OJ_PORT=8080 docker compose up -d`처럼 지정합니다.
 - `judge` 컨테이너는 `./data`를 읽기 전용(`:ro`)으로 마운트해 `restapi.secret`만 읽고, 모든 채점 통신은 DOMjudge 호환 REST API(`http://server:8000/api/v4`)로 수행하며, 제출 코드는 비권한 계정(`judge-runner`)으로 실행됩니다.
 
+### 공식 DOMjudge Judgehost(`domjudge/judgehost`)와 함께 실행
+
+내장 `judge` 대신 **공식 DOMjudge judgehost** 컨테이너를 채점 서버로 붙이고 싶다면 `docker-compose.domjudge.yml`을 사용하세요.
+
+```bash
+OJ_API_PASSWORD=your-secret-password \
+  docker compose -f docker-compose.domjudge.yml up -d --build
+```
+
+- 공식 `domjudge/judgehost:9.0.1`(cgroup v2 네이티브 지원)가 OJOJ 서버의 `/api/v4` 엔드포인트(`fetch-work`, `get_files`, `update-judging`, `add-judging-run`)로 직접 통신해 cgroup v2 + chroot 환경에서 채점합니다.
+- `domjudge/judgehost`는 Linux cgroup 격리를 위해 `privileged: true`, `cgroup: host` 및 `/sys/fs/cgroup` 마운트가 필요합니다. (DOMjudge 8.x는 구형 cgroup v1만 지원하므로 최신 리눅스에서는 9.0+ 이미지를 사용하세요.)
+
 ## 사이트 설정 (`data/config.toml`)
 
 서버를 처음 실행하면 `data/config.toml`이 자동 생성됩니다. 파일을 수정하면 **서버 재시작 없이 즉시 반영**됩니다.

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import sqlite3
 from contextlib import contextmanager
-from datetime import datetime
+from datetime import date, datetime
 
 from . import config
 
@@ -97,11 +97,22 @@ CREATE TABLE IF NOT EXISTS judgehosts (
     active   INTEGER NOT NULL DEFAULT 1,
     polltime TEXT
 );
+
+CREATE TABLE IF NOT EXISTS judgetasks (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    judging_id  INTEGER NOT NULL REFERENCES judgings(id) ON DELETE CASCADE,
+    testcase_id INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_judgetasks_judging ON judgetasks(judging_id);
 """
 
 
 def now() -> str:
-    return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    return datetime.now(config.get_tz()).strftime("%Y-%m-%d %H:%M:%S")
+
+
+def today() -> date:
+    return datetime.now(config.get_tz()).date()
 
 
 def connect() -> sqlite3.Connection:

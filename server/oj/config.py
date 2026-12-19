@@ -5,7 +5,9 @@ from __future__ import annotations
 import os
 import secrets
 import tomllib
+from datetime import timedelta, timezone, tzinfo
 from pathlib import Path
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 SERVER_DIR = Path(__file__).resolve().parent.parent
 REPO_DIR = SERVER_DIR.parent
@@ -38,6 +40,9 @@ accent_color = "#0d6efd"
 
 # 상단 헤더 배경색
 header_bg = "#1f2328"
+
+# 시간대 (예: "Asia/Seoul", "UTC")
+timezone = "Asia/Seoul"
 
 [registration]
 # 신규 회원가입 허용 여부 (false로 설정하면 기존 계정 로그인만 가능)
@@ -92,10 +97,21 @@ def get_site_config() -> dict:
         "announcement": os.environ.get("OJ_SITE_ANNOUNCEMENT", str(site.get("announcement", ""))).strip(),
         "accent_color": os.environ.get("OJ_ACCENT_COLOR", str(site.get("accent_color", "#0d6efd"))).strip() or "#0d6efd",
         "header_bg": os.environ.get("OJ_HEADER_BG", str(site.get("header_bg", "#1f2328"))).strip() or "#1f2328",
+        "timezone": os.environ.get("OJ_TIMEZONE") or str(site.get("timezone", "")).strip() or os.environ.get("TZ") or "Asia/Seoul",
         "allow_register": _env_bool("OJ_ALLOW_REGISTER", bool(reg.get("allow", True))),
     }
     _config_cache = (mtime, cfg)
     return cfg
+
+
+def get_tz() -> tzinfo:
+    tz_name = get_site_config()["timezone"]
+    try:
+        return ZoneInfo(tz_name)
+    except ZoneInfoNotFoundError:
+        if tz_name in ("Asia/Seoul", "KST"):
+            return timezone(timedelta(hours=9))
+        return timezone.utc
 FIRST_PROBLEM_ID = 1000
 MAX_SOURCE_BYTES = 64 * 1024
 DEFAULT_OUTPUT_LIMIT_KB = 64 * 1024  # 64 MB
@@ -176,8 +192,14 @@ def get_secret_key() -> str:
 def ensure_restapi_secret(api_url: str | None = None) -> tuple[str, str]:
     """Return (user, password) for the judgehost API, creating data/restapi.secret if needed.
 
-    The file uses DOMjudge's format: ``<id>\\t<api url>\\t<user>\\t<password>``.
+    If ``OJ_API_USER`` and ``OJ_API_PASSWORD`` are set in the environment, they take precedence
+    (useful when pairing with the official ``domjudge/judgehost`` container).
+    Otherwise uses DOMjudge's file format: ``<id>\\t<api url>\\t<user>\\t<password>``.
     """
+    env_user = os.environ.get("OJ_API_USER")
+    env_pass = os.environ.get("OJ_API_PASSWORD")
+    if env_user and env_pass:
+        return env_user, env_pass
     ensure_data_dir()
     if not RESTAPI_SECRET_FILE.exists():
         url = api_url or os.environ.get("OJ_API_URL", "http://127.0.0.1:8000/api/v4")

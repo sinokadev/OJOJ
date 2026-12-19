@@ -82,6 +82,7 @@ Docker 대신 **subprocess + 자원 제한** 방식을 사용합니다 (DOMjudge
 | PUT  | `/judgehosts/update-judging/{hostname}/{judgingid}` | 컴파일 결과. form: `compile_success`(0/1), `output_compile`(b64) |
 | POST | `/judgehosts/add-judging-run/{hostname}/{judgingid}` | 테스트케이스 결과. form: `testcaseid`, `runresult`, `runtime`, `output_run`, `output_error`, `output_system`, `output_diff`, `output_metadata` (b64) 또는 `batch`(위 필드 객체의 JSON 배열) |
 | POST | `/judgehosts/internal-error` | form: `description`, `judgehostlog`(b64), `disabled`(JSON), `cid`, `judgingid` |
+| GET  | `/executables/{id}` | 컴파일/실행/비교 스크립트 ZIP (base64, 공식 `domjudge/judgehost` 호환) |
 | GET  | `/testcases/{id}/file/input` | 입력 파일 (JSON 문자열, base64) |
 | GET  | `/testcases/{id}/file/output` | 정답 파일 (JSON 문자열, base64) |
 | GET  | `/contests/{cid}/submissions/{submitid}/source-code` | `[{"id","submission_id","filename","source"(b64)}]` |

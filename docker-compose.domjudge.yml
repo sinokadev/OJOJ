@@ -1,0 +1,43 @@
+# OJOJ Server + 공식 DOMjudge Judgehost(domjudge/judgehost) 구성
+#
+# 실행 예시:
+#   OJ_API_PASSWORD=change-me docker compose -f docker-compose.domjudge.yml up -d --build
+#
+# 참고:
+# - 공식 domjudge/judgehost는 cgroups와 chroot 격리를 위해 privileged 권한과 /sys/fs/cgroup 마운트가 필요합니다.
+# - 여러 코어에서 병렬 채점하려면 judgehost 서비스를 복사하고 hostname과 DAEMON_ID(0, 1, 2, ...)를 다르게 지정하세요.
+
+services:
+  server:
+    build:
+      context: .
+      dockerfile: server/Dockerfile
+    ports:
+      - "${OJ_PORT:-8000}:8000"
+    volumes:
+      - ./data:/data
+    environment:
+      TZ: ${TZ:-Asia/Seoul}
+      OJ_DATA_DIR: /data
+      OJ_API_URL: http://server:8000/api/v4
+      OJ_API_USER: ${OJ_API_USER:-judgehost}
+      OJ_API_PASSWORD: ${OJ_API_PASSWORD:-ojoj-domjudge-secret}
+    restart: unless-stopped
+
+  judgehost:
+    image: domjudge/judgehost:9.0.1
+    hostname: judgedaemon-0
+    privileged: true
+    cgroup: host
+    depends_on:
+      server:
+        condition: service_healthy
+    volumes:
+      - /sys/fs/cgroup:/sys/fs/cgroup:rw
+    environment:
+      DOMSERVER_BASEURL: http://server:8000/
+      JUDGEDAEMON_USERNAME: ${OJ_API_USER:-judgehost}
+      JUDGEDAEMON_PASSWORD: ${OJ_API_PASSWORD:-ojoj-domjudge-secret}
+      DAEMON_ID: "0"
+      CONTAINER_TIMEZONE: Asia/Seoul
+    restart: unless-stopped

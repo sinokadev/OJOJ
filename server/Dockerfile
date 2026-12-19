@@ -1,5 +1,9 @@
 FROM python:3.13-slim
 
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends tzdata \
+    && rm -rf /var/lib/apt/lists/*
+
 COPY --from=ghcr.io/astral-sh/uv:latest /uv /uvx /bin/
 
 WORKDIR /app/server
@@ -7,6 +11,7 @@ WORKDIR /app/server
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     UV_LINK_MODE=copy \
+    TZ=Asia/Seoul \
     OJ_DATA_DIR=/data
 
 COPY server/pyproject.toml server/uv.lock ./
