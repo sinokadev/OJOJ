@@ -64,6 +64,14 @@ a:hover { text-decoration: underline; }
 }
 .topbar button.link:hover { color: #fff; text-decoration: underline; }
 
+.announcement {
+  background: #fff8e1;
+  border-bottom: 1px solid #ffe082;
+  color: #5d4037;
+  font-size: 14px;
+  padding: 8px 0;
+}
+
 main.container { padding-top: 24px; padding-bottom: 48px; min-height: calc(100vh - 110px); }
 .footer {
   border-top: 1px solid var(--border);

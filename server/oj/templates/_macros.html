@@ -9,6 +9,6 @@
 {% endif %}
 {%- endmacro %}
 
-{% macro result_badge(code) -%}
-<span class="result result-{{ RESULTS[code].cls }}">{{ RESULTS[code].label }}</span>
+{% macro result_badge(code, progress=None) -%}
+<span class="result result-{{ RESULTS[code].cls }}">{{ RESULTS[code].label }}{% if code == 'JG' and progress is not none %} ({{ progress }}%){% endif %}</span>
 {%- endmacro %}

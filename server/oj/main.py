@@ -20,6 +20,7 @@ from .templating import templates
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     db.init_db()
+    config.ensure_config_file()
     config.ensure_restapi_secret()
     yield
 
@@ -65,8 +66,11 @@ def _error_page(request: Request, status: int, message: str):
         user = current_user(request, conn)
     finally:
         conn.close()
+    site = config.get_site_config()
     return templates.TemplateResponse(
-        request, "error.html", {"status": status, "message": message, "user": user, "flashes": []},
+        request,
+        "error.html",
+        {"status": status, "message": message, "user": user, "flashes": [], "site": site, "site_name": site["name"]},
         status_code=status,
     )
 

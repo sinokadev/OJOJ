@@ -129,11 +129,11 @@ document.addEventListener("DOMContentLoaded", () => {
         // retry on next tick
       }
       if (table.querySelector("tr[data-pending]")) {
-        setTimeout(poll, 1000);
+        setTimeout(poll, 300);
       }
     };
     if (table.querySelector("tr[data-pending]")) {
-      setTimeout(poll, 1000);
+      setTimeout(poll, 300);
     }
   }
 });

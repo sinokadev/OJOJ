@@ -55,6 +55,7 @@ OJOJ/
 │       ├── sandbox.py           # runguard 빌드/실행 및 판정 분류
 │       └── runguard.c           # rlimit + wait4 기반 실행 감시 도구
 └── data/                        # 공통 런타임 데이터 (git 제외)
+    ├── config.toml              # 사이트 제목/푸터/색상/공지 설정 (자동 생성)
     ├── oj.sqlite3               # SQLite DB (서버 첫 실행 시 자동 생성)
     ├── testcases/{문제번호}/    # 테스트케이스 파일 (.in / .out)
     ├── restapi.secret           # judgehost 인증 정보 (자동 생성)
@@ -90,6 +91,7 @@ uv run python -m oj serve --host 127.0.0.1 --port 8000
 ```
 
 서버를 처음 실행하면 `data/` 디렉토리에 다음 파일이 자동 생성됩니다.
+- `data/config.toml` (사이트 제목, 푸터, 공지 배너, 색상, 회원가입 허용 설정)
 - `data/oj.sqlite3` (1000번 `A+B` 문제 포함)
 - `data/testcases/1000/` (예제 1개 포함 총 5개 테스트케이스)
 - `data/restapi.secret` (judgehost 접속 URL 및 계정)
@@ -144,3 +146,23 @@ uv run python -m judgedaemon \
      }
      ```
 5. 제출하면 **채점 현황**(`/status`)으로 이동하며, `judge`가 채점을 완료하는 즉시 결과(`맞았습니다!!`), 실행 시간, 메모리가 자동으로 갱신됩니다.
+
+## 사이트 설정 (`data/config.toml`)
+
+서버를 처음 실행하면 `data/config.toml`이 자동 생성됩니다. 파일을 수정하면 **서버 재시작 없이 즉시 반영**됩니다.
+
+```toml
+[site]
+name = "OJOJ"
+description = "Self-hosted Online Judge"
+footer = "OJOJ · self-hosted online judge"
+announcement = ""
+accent_color = "#0d6efd"
+header_bg = "#1f2328"
+
+[registration]
+allow = true
+```
+
+환경 변수(`OJ_CONFIG_FILE`, `OJ_SITE_NAME`, `OJ_SITE_FOOTER`, `OJ_SITE_ANNOUNCEMENT`, `OJ_ACCENT_COLOR`, `OJ_HEADER_BG`, `OJ_ALLOW_REGISTER`)로도 덮어쓸 수 있습니다.
+

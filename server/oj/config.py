@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import secrets
+import tomllib
 from pathlib import Path
 
 SERVER_DIR = Path(__file__).resolve().parent.parent
@@ -13,8 +14,88 @@ DB_PATH = DATA_DIR / "oj.sqlite3"
 TESTCASE_DIR = DATA_DIR / "testcases"
 SECRET_KEY_FILE = DATA_DIR / "secret_key"
 RESTAPI_SECRET_FILE = DATA_DIR / "restapi.secret"
+CONFIG_FILE = Path(os.environ.get("OJ_CONFIG_FILE", DATA_DIR / "config.toml")).resolve()
 
 SITE_NAME = os.environ.get("OJ_SITE_NAME", "OJOJ")
+DEFAULT_CONFIG_TOML = """# OJOJ 사이트 설정 파일
+# 이 파일을 수정하면 서버를 재시작하지 않아도 바로 반영됩니다.
+
+[site]
+# 사이트 이름 (상단 네비게이션 및 브라우저 탭 제목)
+name = "OJOJ"
+
+# 사이트 설명 (<meta name="description">)
+description = "Self-hosted Online Judge"
+
+# 하단 푸터 문구
+footer = "OJOJ · self-hosted online judge"
+
+# 상단 공지 배너 (비워두면 표시하지 않음)
+announcement = ""
+
+# 포인트 색상 (링크, 버튼, 제목 밑줄 등)
+accent_color = "#0d6efd"
+
+# 상단 헤더 배경색
+header_bg = "#1f2328"
+
+[registration]
+# 신규 회원가입 허용 여부 (false로 설정하면 기존 계정 로그인만 가능)
+allow = true
+"""
+
+_config_cache: tuple[int | None, dict] = (None, {})
+
+
+def ensure_config_file() -> Path:
+    ensure_data_dir()
+    if not CONFIG_FILE.exists():
+        CONFIG_FILE.parent.mkdir(parents=True, exist_ok=True)
+        CONFIG_FILE.write_text(DEFAULT_CONFIG_TOML, encoding="utf-8")
+    return CONFIG_FILE
+
+
+def _env_bool(name: str, default: bool) -> bool:
+    val = os.environ.get(name)
+    if val is None:
+        return default
+    return val.strip().lower() not in ("0", "false", "no", "off", "")
+
+
+def get_site_config() -> dict:
+    """Load site settings from data/config.toml (auto-reloaded on file change)."""
+    global _config_cache
+    mtime = CONFIG_FILE.stat().st_mtime_ns if CONFIG_FILE.exists() else None
+    if _config_cache[0] == mtime and _config_cache[1]:
+        return _config_cache[1]
+
+    raw: dict = {}
+    if CONFIG_FILE.exists():
+        try:
+            raw = tomllib.loads(CONFIG_FILE.read_text(encoding="utf-8"))
+        except tomllib.TOMLDecodeError:
+            raw = {}
+
+    site = raw.get("site", {}) if isinstance(raw.get("site"), dict) else {}
+    reg = raw.get("registration", {}) if isinstance(raw.get("registration"), dict) else {}
+
+    name = os.environ.get("OJ_SITE_NAME") or str(site.get("name", "OJOJ")).strip() or "OJOJ"
+    footer_default = f"{name} · self-hosted online judge"
+    footer = os.environ.get("OJ_SITE_FOOTER")
+    if footer is None:
+        footer = str(site.get("footer", footer_default))
+
+    cfg = {
+        "name": name,
+        "description": os.environ.get("OJ_SITE_DESCRIPTION", str(site.get("description", "Self-hosted Online Judge"))),
+        "footer": footer,
+        "announcement": os.environ.get("OJ_SITE_ANNOUNCEMENT", str(site.get("announcement", ""))).strip(),
+        "accent_color": os.environ.get("OJ_ACCENT_COLOR", str(site.get("accent_color", "#0d6efd"))).strip() or "#0d6efd",
+        "header_bg": os.environ.get("OJ_HEADER_BG", str(site.get("header_bg", "#1f2328"))).strip() or "#1f2328",
+        "allow_register": _env_bool("OJ_ALLOW_REGISTER", bool(reg.get("allow", True))),
+    }
+    _config_cache = (mtime, cfg)
+    return cfg
 FIRST_PROBLEM_ID = 1000
 MAX_SOURCE_BYTES = 64 * 1024
 DEFAULT_OUTPUT_LIMIT_KB = 64 * 1024  # 64 MB

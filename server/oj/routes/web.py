@@ -26,6 +26,32 @@ PAGE_SIZE = 50
 STATUS_PAGE_SIZE = 20
 
 
+def judging_progress(conn: sqlite3.Connection, submission_ids: list[int]) -> dict[int, int]:
+    if not submission_ids:
+        return {}
+    marks = ",".join("?" * len(submission_ids))
+    rows = conn.execute(
+        f"""
+        SELECT s.id,
+               (SELECT COUNT(*) FROM testcases t WHERE t.problem_id = s.problem_id) AS total,
+               (SELECT COUNT(*) FROM judging_runs r
+                WHERE r.judging_id = (
+                    SELECT j.id FROM judgings j
+                    WHERE j.submission_id = s.id AND j.valid = 1
+                    ORDER BY j.id DESC LIMIT 1
+                )) AS done
+        FROM submissions s
+        WHERE s.id IN ({marks}) AND s.result = 'JG'
+        """,
+        submission_ids,
+    ).fetchall()
+    out: dict[int, int] = {}
+    for r in rows:
+        total = r["total"] or 0
+        out[r["id"]] = min(99, int(r["done"] * 100 // total)) if total > 0 else 0
+    return out
+
+
 def paginate(total: int, page: int, size: int) -> dict:
     pages = max(1, math.ceil(total / size))
     page = min(max(1, page), pages)
@@ -185,7 +211,8 @@ def status(request: Request, page: int = 1, problem_id: str = "", user: str = ""
         f" s.submitted_at, u.username, p.title {base} ORDER BY s.id DESC LIMIT ? OFFSET ?",
         params + [STATUS_PAGE_SIZE, pg["offset"]],
     ).fetchall()
-    subs = [dict(r, can_view=can_view_source(me, r)) for r in rows]
+    progress = judging_progress(conn, [r["id"] for r in rows if r["result"] == "JG"])
+    subs = [dict(r, can_view=can_view_source(me, r), progress=progress.get(r["id"])) for r in rows]
     filters = {"problem_id": problem_id, "user": user, "language": language, "result": result}
     query = "&".join(f"{k}={v}" for k, v in filters.items() if v)
     return render(request, conn, "status.html", subs=subs, pg=pg, filters=filters, query=query)
@@ -200,18 +227,24 @@ def status_poll(ids: str = "", conn: sqlite3.Connection = Depends(get_db)):
     rows = conn.execute(
         f"SELECT id, result, time_ms, memory_kb FROM submissions WHERE id IN ({marks})", id_list
     ).fetchall()
-    return JSONResponse([
-        {
+    progress = judging_progress(conn, [r["id"] for r in rows if r["result"] == "JG"])
+    items = []
+    for r in rows:
+        pct = progress.get(r["id"])
+        label = config.RESULTS[r["result"]]["label"]
+        if r["result"] == "JG" and pct is not None:
+            label = f"{label} ({pct}%)"
+        items.append({
             "id": r["id"],
             "result": r["result"],
-            "label": config.RESULTS[r["result"]]["label"],
+            "label": label,
+            "progress": pct,
             "cls": config.RESULTS[r["result"]]["cls"],
             "time_ms": r["time_ms"],
             "memory_kb": r["memory_kb"],
             "done": r["result"] not in ("PD", "JG"),
-        }
-        for r in rows
-    ])
+        })
+    return JSONResponse(items)
 
 
 @router.get("/submissions/{submission_id}")
@@ -233,7 +266,8 @@ def submission_detail(request: Request, submission_id: int, conn: sqlite3.Connec
             " WHERE r.judging_id = ? ORDER BY t.rank, r.id",
             (j["id"],),
         ).fetchall()
-    return render(request, conn, "submission.html", sub=sub, can_view=can_view, judging=j, runs=runs)
+    progress = judging_progress(conn, [submission_id]).get(submission_id) if sub["result"] == "JG" else None
+    return render(request, conn, "submission.html", sub=sub, can_view=can_view, judging=j, runs=runs, progress=progress)
 
 
 # --------------------------------------------------------------------------- auth
@@ -270,6 +304,8 @@ def logout(request: Request):
 @router.get("/register")
 def register_form(request: Request, conn: sqlite3.Connection = Depends(get_db)):
     first = conn.execute("SELECT COUNT(*) FROM users").fetchone()[0] == 0
+    if not first and not config.get_site_config()["allow_register"]:
+        raise HTTPException(403, "현재 회원가입이 비활성화되어 있습니다.")
     return render(request, conn, "register.html", first=first)
 
 
@@ -278,6 +314,8 @@ def register(request: Request, username: str = Form(...), password: str = Form(.
              password2: str = Form(...), conn: sqlite3.Connection = Depends(get_db)):
     username = username.strip()
     first = conn.execute("SELECT COUNT(*) FROM users").fetchone()[0] == 0
+    if not first and not config.get_site_config()["allow_register"]:
+        raise HTTPException(403, "현재 회원가입이 비활성화되어 있습니다.")
     error = None
     if not USERNAME_RE.match(username):
         error = "아이디는 영문/숫자/밑줄 3~20자여야 합니다."

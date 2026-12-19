@@ -28,6 +28,9 @@ templates.env.filters["tl"] = fmt_time_limit
 
 
 def render(request: Request, conn: sqlite3.Connection, name: str, status_code: int = 200, **ctx):
+    site = config.get_site_config()
+    ctx["site"] = site
+    ctx["site_name"] = site["name"]
     ctx.setdefault("user", current_user(request, conn))
     ctx["flashes"] = pop_flashes(request)
     return templates.TemplateResponse(request, name, ctx, status_code=status_code)
