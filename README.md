@@ -149,6 +149,27 @@ uv run python -m judgedaemon \
      ```
 5. 제출하면 **채점 현황**(`/status`)으로 이동하며, `judge`가 채점을 완료하는 즉시 결과(`맞았습니다!!`), 실행 시간, 메모리가 자동으로 갱신됩니다.
 
+## Docker Compose로 실행
+
+`uv`나 `g++`를 호스트에 직접 설치하지 않고 Docker Compose로 `server`와 `judge`를 한 번에 띄울 수 있습니다.
+
+```bash
+# 빌드 및 실행
+docker compose up -d --build
+
+# 로그 확인
+docker compose logs -f
+
+# 채점기(judge)를 여러 개로 확장
+docker compose up -d --scale judge=2
+
+# 종료 (data/ 디렉토리의 DB와 테스트케이스는 유지됨)
+docker compose down
+```
+
+- 포트 변경이 필요하면 `OJ_PORT=8080 docker compose up -d`처럼 지정합니다.
+- `judge` 컨테이너는 `./data`를 읽기 전용(`:ro`)으로 마운트해 `restapi.secret`만 읽고, 모든 채점 통신은 DOMjudge 호환 REST API(`http://server:8000/api/v4`)로 수행하며, 제출 코드는 비권한 계정(`judge-runner`)으로 실행됩니다.
+
 ## 사이트 설정 (`data/config.toml`)
 
 서버를 처음 실행하면 `data/config.toml`이 자동 생성됩니다. 파일을 수정하면 **서버 재시작 없이 즉시 반영**됩니다.
