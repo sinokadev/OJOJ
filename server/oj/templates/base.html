@@ -40,6 +40,9 @@
   {% endfor %}
   {% block content %}{% endblock %}
 </main>
-{% if site.footer %}<footer class="container footer">{{ site.footer }}</footer>{% endif %}
+<footer class="container footer">
+  <span>{% if site.footer %}{{ site.footer }}{% endif %}</span>
+  <span>Powered by <a href="https://github.com/sinokadev/OJOJ" target="_blank" rel="noopener noreferrer">OJOJ</a></span>
+</footer>
 </body>
 </html>

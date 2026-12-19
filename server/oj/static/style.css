@@ -135,6 +135,11 @@ main.container {
 }
 
 .footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-3);
+  flex-wrap: wrap;
   border-top: 1px solid var(--border-subtle);
   padding-top: var(--sp-4);
   padding-bottom: var(--sp-5);
