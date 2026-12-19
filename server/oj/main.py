@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import ipaddress
 from contextlib import asynccontextmanager
 from pathlib import Path
+from urllib.parse import quote
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import HTTPException
@@ -13,7 +15,7 @@ from starlette.middleware.sessions import SessionMiddleware
 
 from . import config, db
 from .routes import admin, judgehost_api, web
-from .security import AdminRequired, LoginRequired
+from .security import AdminRequired, LoginRequired, get_csrf_token, safe_next_url
 from .templating import templates
 
 
@@ -25,15 +27,57 @@ async def lifespan(app: FastAPI):
     yield
 
 
+def _is_internal_client(request: Request) -> bool:
+    """Allow direct calls from loopback/RFC1918 private networks only (block proxied external traffic)."""
+    if request.headers.get("cf-connecting-ip") or request.headers.get("x-forwarded-for"):
+        return False
+    host = request.client.host if request.client else ""
+    if not host:
+        return False
+    try:
+        ip = ipaddress.ip_address(host)
+        return ip.is_loopback or ip.is_private
+    except ValueError:
+        return host == "testclient"
+
+
 def create_app() -> FastAPI:
-    app = FastAPI(title=config.SITE_NAME, lifespan=lifespan, docs_url="/api/docs", redoc_url=None)
+    docs_enabled = config.enable_docs()
+    https_mode = config.https_only()
+
+    app = FastAPI(
+        title=config.SITE_NAME,
+        lifespan=lifespan,
+        docs_url="/api/docs" if docs_enabled else None,
+        openapi_url="/openapi.json" if docs_enabled else None,
+        redoc_url=None,
+    )
     app.add_middleware(
         SessionMiddleware,
         secret_key=config.get_secret_key(),
         session_cookie="ojoj_session",
         max_age=60 * 60 * 24 * 30,
         same_site="lax",
+        https_only=https_mode,
     )
+
+    @app.middleware("http")
+    async def security_middleware(request: Request, call_next):
+        path = request.url.path
+        # Block external/proxied access to internal judgehost REST API (/api, /api/v4)
+        is_api = path == "/api" or (path.startswith("/api/") and not (docs_enabled and path == "/api/docs"))
+        if is_api and config.internal_api_only() and not _is_internal_client(request):
+            return JSONResponse({"code": 403, "message": "Forbidden"}, status_code=403)
+
+        response = await call_next(request)
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("X-Frame-Options", "DENY")
+        response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+        response.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+        if https_mode:
+            response.headers.setdefault("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+        return response
+
     app.mount("/static", StaticFiles(directory=str(Path(__file__).parent / "static")), name="static")
     app.include_router(judgehost_api.router, prefix="/api/v4", tags=["judgehost"])
     app.include_router(judgehost_api.router, prefix="/api", tags=["judgehost"], include_in_schema=False)
@@ -42,7 +86,8 @@ def create_app() -> FastAPI:
 
     @app.exception_handler(LoginRequired)
     async def login_required(request: Request, exc: LoginRequired):
-        return RedirectResponse(f"/login?next={exc.next_url}", status_code=303)
+        safe_next = quote(safe_next_url(exc.next_url), safe="")
+        return RedirectResponse(f"/login?next={safe_next}", status_code=303)
 
     @app.exception_handler(AdminRequired)
     async def admin_required(request: Request, exc: AdminRequired):
@@ -67,10 +112,19 @@ def _error_page(request: Request, status: int, message: str):
     finally:
         conn.close()
     site = config.get_site_config()
+    csrf_token = get_csrf_token(request) if "session" in request.scope else ""
     return templates.TemplateResponse(
         request,
         "error.html",
-        {"status": status, "message": message, "user": user, "flashes": [], "site": site, "site_name": site["name"]},
+        {
+            "status": status,
+            "message": message,
+            "user": user,
+            "flashes": [],
+            "site": site,
+            "site_name": site["name"],
+            "csrf_token": csrf_token,
+        },
         status_code=status,
     )
 

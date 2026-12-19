@@ -20,8 +20,17 @@ def normalize(data: bytes) -> bytes:
 
 
 def paths(problem_id: int, testcase_id: int) -> tuple[Path, Path]:
-    d = config.TESTCASE_DIR / str(problem_id)
-    return d / f"{testcase_id}.in", d / f"{testcase_id}.out"
+    if problem_id < 0 or testcase_id < 0:
+        raise ValueError("invalid testcase identifier")
+    base = config.TESTCASE_DIR.resolve()
+    d = (base / str(int(problem_id))).resolve()
+    if d.parent != base:
+        raise ValueError("invalid testcase directory")
+    pin = (d / f"{int(testcase_id)}.in").resolve()
+    pout = (d / f"{int(testcase_id)}.out").resolve()
+    if pin.parent != d or pout.parent != d:
+        raise ValueError("invalid testcase path")
+    return pin, pout
 
 
 def add_testcase(conn: sqlite3.Connection, problem_id: int, inp: bytes, out: bytes,
@@ -58,4 +67,9 @@ def delete_testcase(conn: sqlite3.Connection, testcase: sqlite3.Row) -> None:
 
 
 def delete_problem_files(problem_id: int) -> None:
-    shutil.rmtree(config.TESTCASE_DIR / str(problem_id), ignore_errors=True)
+    if problem_id < 0:
+        return
+    base = config.TESTCASE_DIR.resolve()
+    target = (base / str(int(problem_id))).resolve()
+    if target.parent == base:
+        shutil.rmtree(target, ignore_errors=True)

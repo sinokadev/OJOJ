@@ -24,7 +24,7 @@
     <span class="spacer"></span>
     {% if user %}
       <a href="/users/{{ user.username }}"><b>{{ user.username }}</b></a>
-      <form method="post" action="/logout" class="inline"><button class="link">로그아웃</button></form>
+      <form method="post" action="/logout" class="inline"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button class="link">로그아웃</button></form>
     {% else %}
       <a href="/login">로그인</a>
       {% if site.allow_register %}<a href="/register">회원가입</a>{% endif %}

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import secrets
 import tomllib
 from datetime import timedelta, timezone, tzinfo
@@ -60,11 +61,34 @@ def ensure_config_file() -> Path:
     return CONFIG_FILE
 
 
+_HEX_COLOR_RE = re.compile(r"^#[0-9a-fA-F]{3,8}$")
+
+
+def _safe_color(value: object, default: str) -> str:
+    s = str(value or "").strip()
+    return s if _HEX_COLOR_RE.match(s) else default
+
+
 def _env_bool(name: str, default: bool) -> bool:
     val = os.environ.get(name)
     if val is None:
         return default
     return val.strip().lower() not in ("0", "false", "no", "off", "")
+
+
+def https_only() -> bool:
+    """Whether session cookies require HTTPS (Secure flag). Default True for production."""
+    return _env_bool("OJ_HTTPS_ONLY", True)
+
+
+def enable_docs() -> bool:
+    """Whether /api/docs and /openapi.json are exposed. Default False for production."""
+    return _env_bool("OJ_ENABLE_DOCS", False)
+
+
+def internal_api_only() -> bool:
+    """Restrict /api and /api/v4 judgehost endpoints to internal/private networks only."""
+    return _env_bool("OJ_INTERNAL_API_ONLY", True)
 
 
 def get_site_config() -> dict:
@@ -95,8 +119,8 @@ def get_site_config() -> dict:
         "description": os.environ.get("OJ_SITE_DESCRIPTION", str(site.get("description", "Self-hosted Online Judge"))),
         "footer": footer,
         "announcement": os.environ.get("OJ_SITE_ANNOUNCEMENT", str(site.get("announcement", ""))).strip(),
-        "accent_color": os.environ.get("OJ_ACCENT_COLOR", str(site.get("accent_color", "#0d6efd"))).strip() or "#0d6efd",
-        "header_bg": os.environ.get("OJ_HEADER_BG", str(site.get("header_bg", "#1f2328"))).strip() or "#1f2328",
+        "accent_color": _safe_color(os.environ.get("OJ_ACCENT_COLOR", site.get("accent_color", "#0d6efd")), "#0d6efd"),
+        "header_bg": _safe_color(os.environ.get("OJ_HEADER_BG", site.get("header_bg", "#1f2328")), "#1f2328"),
         "timezone": os.environ.get("OJ_TIMEZONE") or str(site.get("timezone", "")).strip() or os.environ.get("TZ") or "Asia/Seoul",
         "allow_register": _env_bool("OJ_ALLOW_REGISTER", bool(reg.get("allow", True))),
     }
@@ -114,6 +138,10 @@ def get_tz() -> tzinfo:
         return timezone.utc
 FIRST_PROBLEM_ID = 1000
 MAX_SOURCE_BYTES = 64 * 1024
+MAX_TESTCASE_FILE_BYTES = 32 * 1024 * 1024  # 32 MB per uploaded testcase file
+MAX_ZIP_UPLOAD_BYTES = 100 * 1024 * 1024  # 100 MB compressed ZIP upload
+MAX_ZIP_UNCOMPRESSED_BYTES = 256 * 1024 * 1024  # 256 MB total uncompressed ZIP contents
+MAX_ZIP_FILES = 500
 DEFAULT_OUTPUT_LIMIT_KB = 64 * 1024  # 64 MB
 ARCHIVE_CID = 1  # pseudo contest id used in the DOMjudge compatible API
 

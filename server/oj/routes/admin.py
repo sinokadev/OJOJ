@@ -12,10 +12,10 @@ from fastapi.responses import RedirectResponse, Response
 
 from .. import config, judging, testcases
 from ..db import get_db, next_problem_id, now, transaction
-from ..security import flash, require_admin
+from ..security import flash, require_admin, verify_csrf
 from ..templating import render
 
-router = APIRouter(prefix="/admin")
+router = APIRouter(prefix="/admin", dependencies=[Depends(verify_csrf)])
 
 PROBLEM_FIELDS = ("title", "source", "description", "input_spec", "output_spec", "hint")
 
@@ -188,9 +188,15 @@ async def add_testcase(request: Request, problem_id: int, input_text: str = Form
     inp = input_text.encode("utf-8")
     out = output_text.encode("utf-8")
     if input_file is not None and input_file.filename:
-        inp = await input_file.read()
+        inp = await input_file.read(config.MAX_TESTCASE_FILE_BYTES + 1)
+        if len(inp) > config.MAX_TESTCASE_FILE_BYTES:
+            flash(request, f"입력 파일은 최대 {config.MAX_TESTCASE_FILE_BYTES // (1024 * 1024)}MB 까지 업로드할 수 있습니다.", "error")
+            return RedirectResponse(f"/admin/problems/{problem_id}/testcases", status_code=303)
     if output_file is not None and output_file.filename:
-        out = await output_file.read()
+        out = await output_file.read(config.MAX_TESTCASE_FILE_BYTES + 1)
+        if len(out) > config.MAX_TESTCASE_FILE_BYTES:
+            flash(request, f"출력 파일은 최대 {config.MAX_TESTCASE_FILE_BYTES // (1024 * 1024)}MB 까지 업로드할 수 있습니다.", "error")
+            return RedirectResponse(f"/admin/problems/{problem_id}/testcases", status_code=303)
     if not inp.strip() and not out.strip():
         flash(request, "입력 또는 출력 데이터가 비어 있습니다.", "error")
         return RedirectResponse(f"/admin/problems/{problem_id}/testcases", status_code=303)
@@ -210,7 +216,10 @@ async def upload_testcase_zip(request: Request, problem_id: int, archive: Upload
                               conn: sqlite3.Connection = Depends(get_db)):
     require_admin(request, conn)
     _get_problem(conn, problem_id)
-    data = await archive.read()
+    data = await archive.read(config.MAX_ZIP_UPLOAD_BYTES + 1)
+    if len(data) > config.MAX_ZIP_UPLOAD_BYTES:
+        flash(request, f"ZIP 파일은 최대 {config.MAX_ZIP_UPLOAD_BYTES // (1024 * 1024)}MB 까지 업로드할 수 있습니다.", "error")
+        return RedirectResponse(f"/admin/problems/{problem_id}/testcases", status_code=303)
     try:
         zf = zipfile.ZipFile(io.BytesIO(data))
     except zipfile.BadZipFile:
@@ -218,10 +227,26 @@ async def upload_testcase_zip(request: Request, problem_id: int, archive: Upload
         return RedirectResponse(f"/admin/problems/{problem_id}/testcases", status_code=303)
 
     inputs, outputs = {}, {}
+    total_uncompressed = 0
+    file_count = 0
     for info in zf.infolist():
-        if info.is_dir() or info.file_size > 256 * 1024 * 1024:
+        if info.is_dir():
             continue
-        name = info.filename.rsplit("/", 1)[-1]
+        file_count += 1
+        if file_count > config.MAX_ZIP_FILES:
+            flash(request, f"ZIP 내 파일은 최대 {config.MAX_ZIP_FILES}개까지 허용됩니다.", "error")
+            return RedirectResponse(f"/admin/problems/{problem_id}/testcases", status_code=303)
+        if info.file_size > config.MAX_TESTCASE_FILE_BYTES:
+            flash(request, f"개별 테스트케이스 파일은 최대 {config.MAX_TESTCASE_FILE_BYTES // (1024 * 1024)}MB 까지 허용됩니다.", "error")
+            return RedirectResponse(f"/admin/problems/{problem_id}/testcases", status_code=303)
+        total_uncompressed += info.file_size
+        if total_uncompressed > config.MAX_ZIP_UNCOMPRESSED_BYTES:
+            flash(request, f"압축 해제 총 크기가 {config.MAX_ZIP_UNCOMPRESSED_BYTES // (1024 * 1024)}MB 를 초과합니다.", "error")
+            return RedirectResponse(f"/admin/problems/{problem_id}/testcases", status_code=303)
+        raw_name = info.filename.replace("\\", "/")
+        if "\x00" in raw_name or ".." in raw_name.split("/"):
+            continue
+        name = raw_name.rsplit("/", 1)[-1]
         if "." not in name:
             continue
         stem, ext = name.rsplit(".", 1)

@@ -7,24 +7,28 @@ import math
 import re
 import sqlite3
 from datetime import date, timedelta
+from urllib.parse import urlencode
 
 from fastapi import APIRouter, Depends, Form, HTTPException, Request
 from fastapi.responses import JSONResponse, RedirectResponse
 
-from .. import config, db, judging, testcases
+from .. import config, db, judging, ratelimit, testcases
 from ..db import get_db, now
 from ..markdown_render import render_markdown
 from ..security import (
     current_user,
     flash,
+    get_csrf_token,
     hash_password,
     needs_rehash,
     require_user,
+    safe_next_url,
+    verify_csrf,
     verify_password,
 )
 from ..templating import render
 
-router = APIRouter()
+router = APIRouter(dependencies=[Depends(verify_csrf)])
 PAGE_SIZE = 50
 STATUS_PAGE_SIZE = 20
 
@@ -161,6 +165,7 @@ def submit_form(request: Request, problem_id: int, conn: sqlite3.Connection = De
 def submit(request: Request, problem_id: int, language: str = Form(...), source: str = Form(""),
            conn: sqlite3.Connection = Depends(get_db)):
     user = require_user(request, conn)
+    ratelimit.check_rate_limit("submit", f"user:{user['id']}", limit=15, window_seconds=60)
     p = get_visible_problem(conn, problem_id, user)
     error = None
     source = source.replace("\r\n", "\n")
@@ -217,18 +222,23 @@ def status(request: Request, page: int = 1, problem_id: str = "", user: str = ""
     progress = judging_progress(conn, [r["id"] for r in rows if r["result"] == "JG"])
     subs = [dict(r, can_view=can_view_source(me, r), progress=progress.get(r["id"])) for r in rows]
     filters = {"problem_id": problem_id, "user": user, "language": language, "result": result}
-    query = "&".join(f"{k}={v}" for k, v in filters.items() if v)
+    query = urlencode({k: v for k, v in filters.items() if v})
     return render(request, conn, "status.html", subs=subs, pg=pg, filters=filters, query=query)
 
 
 @router.get("/status/poll")
-def status_poll(ids: str = "", conn: sqlite3.Connection = Depends(get_db)):
+def status_poll(request: Request, ids: str = "", conn: sqlite3.Connection = Depends(get_db)):
     id_list = [int(x) for x in re.findall(r"\d+", ids)][:100]
     if not id_list:
         return JSONResponse([])
+    me = current_user(request, conn)
     marks = ",".join("?" * len(id_list))
+    public_filter = "" if (me and me["is_admin"]) else "AND p.is_public = 1"
     rows = conn.execute(
-        f"SELECT id, result, time_ms, memory_kb FROM submissions WHERE id IN ({marks})", id_list
+        f"SELECT s.id, s.result, s.time_ms, s.memory_kb"
+        f" FROM submissions s JOIN problems p ON p.id = s.problem_id"
+        f" WHERE s.id IN ({marks}) {public_filter}",
+        id_list,
     ).fetchall()
     progress = judging_progress(conn, [r["id"] for r in rows if r["result"] == "JG"])
     items = []
@@ -503,7 +513,7 @@ USERNAME_RE = re.compile(r"^[A-Za-z0-9_]{3,20}$")
 
 
 def _safe_next(next_url: str) -> str:
-    return next_url if next_url.startswith("/") and not next_url.startswith("//") else "/"
+    return safe_next_url(next_url)
 
 
 @router.get("/login")
@@ -514,19 +524,22 @@ def login_form(request: Request, next: str = "/", conn: sqlite3.Connection = Dep
 @router.post("/login")
 def login(request: Request, username: str = Form(...), password: str = Form(...), next: str = Form("/"),
           conn: sqlite3.Connection = Depends(get_db)):
+    ratelimit.check_rate_limit("login", ratelimit.client_ip(request), limit=10, window_seconds=60)
     row = conn.execute("SELECT * FROM users WHERE username = ?", (username.strip(),)).fetchone()
     if row is None or not verify_password(password, row["password_hash"]):
         flash(request, "아이디 또는 비밀번호가 올바르지 않습니다.", "error")
         return render(request, conn, "login.html", next=_safe_next(next), username=username)
     if needs_rehash(row["password_hash"]):
         conn.execute("UPDATE users SET password_hash = ? WHERE id = ?", (hash_password(password), row["id"]))
+    request.session.clear()
     request.session["uid"] = row["id"]
+    get_csrf_token(request)
     return RedirectResponse(_safe_next(next), status_code=303)
 
 
 @router.post("/logout")
 def logout(request: Request):
-    request.session.pop("uid", None)
+    request.session.clear()
     return RedirectResponse("/", status_code=303)
 
 
@@ -541,6 +554,7 @@ def register_form(request: Request, conn: sqlite3.Connection = Depends(get_db)):
 @router.post("/register")
 def register(request: Request, username: str = Form(...), password: str = Form(...),
              password2: str = Form(...), conn: sqlite3.Connection = Depends(get_db)):
+    ratelimit.check_rate_limit("register", ratelimit.client_ip(request), limit=10, window_seconds=3600)
     username = username.strip()
     first = conn.execute("SELECT COUNT(*) FROM users").fetchone()[0] == 0
     if not first and not config.get_site_config()["allow_register"]:
@@ -561,6 +575,8 @@ def register(request: Request, username: str = Form(...), password: str = Form(.
         "INSERT INTO users (username, password_hash, is_admin, created_at) VALUES (?, ?, ?, ?)",
         (username, hash_password(password), 1 if first else 0, now()),
     )
+    request.session.clear()
     request.session["uid"] = cur.lastrowid
+    get_csrf_token(request)
     flash(request, "가입을 환영합니다!" + (" 첫 번째 사용자이므로 관리자 권한이 부여되었습니다." if first else ""), "success")
     return RedirectResponse("/", status_code=303)

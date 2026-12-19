@@ -105,15 +105,30 @@ document.addEventListener("DOMContentLoaded", () => {
           if (!row) continue;
           const resCell = row.querySelector(".col-result");
           if (resCell) {
-            resCell.innerHTML = `<span class="result result-${item.cls}">${item.label}</span>`;
+            resCell.textContent = "";
+            const span = document.createElement("span");
+            const safeCls = /^[a-z0-9_-]+$/i.test(String(item.cls || "")) ? item.cls : "pending";
+            span.className = `result result-${safeCls}`;
+            span.textContent = String(item.label ?? "");
+            resCell.appendChild(span);
           }
           const memCell = row.querySelector(".col-memory");
           if (memCell && item.memory_kb !== null) {
-            memCell.innerHTML = `${item.memory_kb} <span class="unit">KB</span>`;
+            memCell.textContent = "";
+            memCell.append(document.createTextNode(`${item.memory_kb} `));
+            const unit = document.createElement("span");
+            unit.className = "unit";
+            unit.textContent = "KB";
+            memCell.appendChild(unit);
           }
           const timeCell = row.querySelector(".col-time");
           if (timeCell && item.time_ms !== null) {
-            timeCell.innerHTML = `${item.time_ms} <span class="unit">ms</span>`;
+            timeCell.textContent = "";
+            timeCell.append(document.createTextNode(`${item.time_ms} `));
+            const unit = document.createElement("span");
+            unit.className = "unit";
+            unit.textContent = "ms";
+            timeCell.appendChild(unit);
           }
           if (item.done) {
             row.removeAttribute("data-pending");

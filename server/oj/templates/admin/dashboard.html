@@ -15,7 +15,7 @@
   <div class="card">
     <div class="card-num">{{ queue.errors or 0 }}</div><div>채점 오류</div>
     {% if queue.errors %}
-    <form method="post" action="/admin/rejudge-errors"><button class="btn small">모두 재채점</button></form>
+    <form method="post" action="/admin/rejudge-errors"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button class="btn small">모두 재채점</button></form>
     {% endif %}
   </div>
 </div>
@@ -30,6 +30,7 @@
       <td>{% if j.active %}<span class="tag tag-ac">활성</span>{% else %}<span class="tag">비활성</span>{% endif %}</td>
       <td class="muted">{{ j.polltime }}</td>
       <td><form method="post" action="/admin/judgehosts/{{ j.hostname }}/toggle" class="inline">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
         <button class="btn small">{% if j.active %}비활성화{% else %}활성화{% endif %}</button></form></td>
     </tr>
   {% else %}

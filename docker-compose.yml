@@ -4,13 +4,16 @@ services:
       context: .
       dockerfile: server/Dockerfile
     ports:
-      - "${OJ_PORT:-8000}:8000"
+      - "${OJ_BIND:-127.0.0.1}:${OJ_PORT:-8000}:8000"
     volumes:
       - ./data:/data
     environment:
       TZ: ${TZ:-Asia/Seoul}
       OJ_DATA_DIR: /data
       OJ_API_URL: http://server:8000/api/v4
+      OJ_HTTPS_ONLY: ${OJ_HTTPS_ONLY:-true}
+      OJ_ENABLE_DOCS: ${OJ_ENABLE_DOCS:-false}
+      OJ_INTERNAL_API_ONLY: ${OJ_INTERNAL_API_ONLY:-true}
     restart: unless-stopped
 
   judge:

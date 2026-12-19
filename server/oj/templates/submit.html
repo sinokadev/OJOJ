@@ -6,6 +6,7 @@
   <a class="btn" href="/problems/{{ p.id }}">문제 보기</a>
 </div>
 <form method="post" action="/problems/{{ p.id }}/submit" class="submit-form">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
   <div class="row">
     <label for="language">언어</label>
     <select name="language" id="language">

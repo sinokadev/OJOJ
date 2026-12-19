@@ -12,6 +12,7 @@
 </div>
 
 <form method="post" class="problem-form">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
   {% if is_new %}
   <label>문제 번호 <span class="muted small">(비워두면 자동: {{ next_id }})</span>
     <input type="number" name="id" value="{{ p.id }}" min="1" placeholder="{{ next_id }}"></label>
@@ -35,9 +36,11 @@
 <h2>재채점 / 삭제</h2>
 <div class="danger-zone">
   <form method="post" action="/admin/problems/{{ p.id }}/rejudge" class="inline">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <button class="btn">이 문제의 모든 제출 재채점</button>
   </form>
   <form method="post" action="/admin/problems/{{ p.id }}/delete" class="inline">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <input type="text" name="confirm" placeholder="삭제하려면 {{ p.id }} 입력" size="20">
     <button class="btn btn-danger">문제 삭제</button>
   </form>

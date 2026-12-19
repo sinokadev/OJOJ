@@ -16,8 +16,9 @@ Forgejo처럼 개인이나 소규모 팀이 직접 설치해 사용할 수 있�
   - 지원 언어: **C++17** (`g++ -std=gnu++17 -O2`), **Python 3**
   - 채점 결과: `AC`, `WA`, `TLE`, `MLE`, `OLE`, `RE`, `CE`
   - 채점 격리: C로 작성된 `runguard` 헬퍼(`subprocess` + `setrlimit` + `wait4` 기반 CPU/Wall 시간 및 RSS 메모리 측정)
-- **채점 현황**
-  - 제출 번호, 아이디, 문제 번호, 결과(실시간 폴링), 메모리, 시간, 언어, 코드 길이, 제출 시각 표시 및 필터링
+- **채점 현황 & 유저 프로필**
+  - 제출 번호, 아이디, 문제 번호, 결과(채점 중 진행률 `%` 실시간 폴링), 메모리, 시간, 언어, 코드 길이, 제출 시각 표시 및 필터링
+  - 유저 페이지(`/users/{username}`): Gravatar 프로필, 자기소개 편집, 1년 스트릭 히트맵, 맞은/실패한 문제 번호 목록, 사용 언어 통계
 - **문제 및 테스트케이스 관리**
   - 문제 등록/수정/삭제, 공개/비공개 설정, 재채점
   - 테스트케이스 개별 입력·파일 업로드, ZIP 일괄 업로드(`.in`/`.out` 또는 `.ans`), 순서 변경, 예제 지정
@@ -89,7 +90,8 @@ uv sync
 
 ```bash
 cd server
-uv run python -m oj serve --host 127.0.0.1 --port 8000
+# 로컬 HTTP 개발/테스트 시에는 OJ_HTTPS_ONLY=0 을 지정하세요 (상용 HTTPS 기본값: 1)
+OJ_HTTPS_ONLY=0 uv run python -m oj serve --host 127.0.0.1 --port 8000
 ```
 
 서버를 처음 실행하면 `data/` 디렉토리에 다음 파일이 자동 생성됩니다.
@@ -167,20 +169,51 @@ docker compose up -d --scale judge=2
 docker compose down
 ```
 
-- 포트 변경이 필요하면 `OJ_PORT=8080 docker compose up -d`처럼 지정합니다.
+- 포트 변경이 필요하면 `OJ_PORT=8080 docker compose up -d`처럼 지정합니다. (기본적으로 `127.0.0.1:8000`에 바인딩됩니다.)
+- 로컬 HTTP 환경에서 Docker로 테스트할 때는 `OJ_HTTPS_ONLY=false`를 함께 지정하세요 (`OJ_HTTPS_ONLY=false docker compose up -d --build`).
 - `judge` 컨테이너는 `./data`를 읽기 전용(`:ro`)으로 마운트해 `restapi.secret`만 읽고, 모든 채점 통신은 DOMjudge 호환 REST API(`http://server:8000/api/v4`)로 수행하며, 제출 코드는 비권한 계정(`judge-runner`)으로 실행됩니다.
 
 ### 공식 DOMjudge Judgehost(`domjudge/judgehost`)와 함께 실행
 
-내장 `judge` 대신 **공식 DOMjudge judgehost** 컨테이너를 채점 서버로 붙이고 싶다면 `docker-compose.domjudge.yml`을 사용하세요.
+내장 `judge` 대신 **공식 DOMjudge judgehost** 컨테이너를 채점 서버로 붙이고 싶다면 `docker-compose.domjudge.yml`을 사용하세요. `OJ_API_PASSWORD`는 보안을 위해 기본값이 없으므로 `.env` 파일 또는 환경 변수로 반드시 지정해야 합니다.
 
 ```bash
-OJ_API_PASSWORD=your-secret-password \
-  docker compose -f docker-compose.domjudge.yml up -d --build
+# 1) .env 파일에 강력한 랜덤 비밀번호 저장 (권장)
+echo "OJ_API_PASSWORD=$(openssl rand -base64 24)" > .env
+
+# 2) 실행
+docker compose -f docker-compose.domjudge.yml up -d --build
 ```
 
-- 공식 `domjudge/judgehost:9.0.1`(cgroup v2 네이티브 지원)가 OJOJ 서버의 `/api/v4` 엔드포인트(`fetch-work`, `get_files`, `update-judging`, `add-judging-run`)로 직접 통신해 cgroup v2 + chroot 환경에서 채점합니다.
+- 공식 `domjudge/judgehost:9.0.1`(cgroup v2 네이티브 지원)가 OJOJ 서버의 `/api/v4` 엔드포인트(`fetch-work`, `get_files`, `get_version_commands`, `update-judging`, `add-judging-run`)로 직접 통신해 cgroup v2 + chroot 환경에서 채점합니다.
 - `domjudge/judgehost`는 Linux cgroup 격리를 위해 `privileged: true`, `cgroup: host` 및 `/sys/fs/cgroup` 마운트가 필요합니다. (DOMjudge 8.x는 구형 cgroup v1만 지원하므로 최신 리눅스에서는 9.0+ 이미지를 사용하세요.)
+
+## 상용 배포 및 보안 설정 (Cloudflare Tunnel / HTTPS)
+
+OJOJ는 상용 HTTPS 배포를 기본값으로 가정하여 다음 보안 기능이 기본 활성화되어 있습니다.
+
+- **인증 및 세션**: `SHA-256 사전해시 + bcrypt(rounds=12)` 비밀번호 해싱(72바이트 제한 없음), `HttpOnly` + `SameSite=Lax` + `Secure` 세션 쿠키, 로그인/회원가입 시 세션 초기화(Session Fixation 방지)
+- **웹 보안**: 모든 `POST` 폼 CSRF 토큰 + `Origin`/`Sec-Fetch-Site` 검증, 오픈 리다이렉트(`next`) 차단, Markdown HTML Sanitizer(Stored XSS 방지), 보안 응답 헤더(`HSTS`, `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Referrer-Policy`, `Permissions-Policy`)
+- **내부 API 보호**: `OJ_INTERNAL_API_ONLY=true`(기본) 시 `/api`, `/api/v4` Judgehost REST API에 대해 외부 프록시 경유 요청(`CF-Connecting-IP`, `X-Forwarded-For`) 및 비사설 IP 접근을 `403`으로 차단하며, `/api/docs`와 `/openapi.json`도 기본 비활성화
+- **리소스/DoS 방어**: 로그인(IP당 10회/분)·회원가입(IP당 10회/시간)·제출(유저당 15회/분) 레이트 리밋, 소스코드 64KB·개별 테스트케이스 32MB·ZIP 업로드 100MB(최대 500파일, 압축 해제 누적 256MB) 제한
+
+### 주요 보안/배포 환경 변수
+
+| 환경 변수 | 기본값 | 설명 |
+|---|---|---|
+| `OJ_HTTPS_ONLY` | `true` | 세션 쿠키 `Secure` 플래그 및 `HSTS` 헤더 활성화 (로컬 HTTP 테스트 시 `false`) |
+| `OJ_ENABLE_DOCS` | `false` | `/api/docs`, `/openapi.json` 노출 여부 (상용에서는 `false` 유지 권장) |
+| `OJ_INTERNAL_API_ONLY` | `true` | `/api`, `/api/v4` 접근을 내부 Docker/사설 네트워크로 제한 |
+| `OJ_API_PASSWORD` | (필수, domjudge compose) | Judgehost REST API HTTP Basic 비밀번호 (`.env`에 랜덤 문자열 권장) |
+| `OJ_BIND` / `OJ_PORT` | `127.0.0.1` / `8000` | Docker Compose 호스트 바인딩 주소 및 포트 |
+| `TZ` | `Asia/Seoul` | 컨테이너 및 서버 시간대 |
+
+### Cloudflare Tunnel + WAF 이중 차단 권장 설정
+
+1. **Cloudflare Tunnel (`cloudflared`)**: 터널 오리진을 `http://127.0.0.1:8000` (또는 Docker 내부 네트워크 `http://server:8000`)으로 연결합니다. 호스트 포트는 기본 `127.0.0.1`에만 바인딩되므로 공인 IP로의 직접 우회 접근이 차단됩니다.
+2. **Cloudflare WAF Custom Rule** (`Security → WAF → Custom rules`): 앱 단 차단에 더해 엣지 단에서도 Judgehost API 경로를 이중 차단합니다.
+   - Expression: `(starts_with(http.request.uri.path, "/api/") or http.request.uri.path eq "/api")`
+   - Action: **Block**
 
 ## 사이트 설정 (`data/config.toml`)
 
@@ -194,10 +227,11 @@ footer = "OJOJ · self-hosted online judge"
 announcement = ""
 accent_color = "#0d6efd"
 header_bg = "#1f2328"
+timezone = "Asia/Seoul"
 
 [registration]
 allow = true
 ```
 
-환경 변수(`OJ_CONFIG_FILE`, `OJ_SITE_NAME`, `OJ_SITE_FOOTER`, `OJ_SITE_ANNOUNCEMENT`, `OJ_ACCENT_COLOR`, `OJ_HEADER_BG`, `OJ_ALLOW_REGISTER`)로도 덮어쓸 수 있습니다.
+환경 변수(`OJ_CONFIG_FILE`, `OJ_SITE_NAME`, `OJ_SITE_FOOTER`, `OJ_SITE_ANNOUNCEMENT`, `OJ_ACCENT_COLOR`, `OJ_HEADER_BG`, `OJ_TIMEZONE`, `OJ_ALLOW_REGISTER`)로도 덮어쓸 수 있습니다.
 

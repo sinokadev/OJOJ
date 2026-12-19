@@ -6,6 +6,7 @@
   <h1>제출 #{{ sub.id }}</h1>
   {% if user and user.is_admin %}
   <form method="post" action="/admin/submissions/{{ sub.id }}/rejudge" class="inline">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <button class="btn">재채점</button>
   </form>
   {% endif %}

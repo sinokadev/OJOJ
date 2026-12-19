@@ -4,6 +4,7 @@
 <div class="auth-box">
   <h1>로그인</h1>
   <form method="post" action="/login">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <input type="hidden" name="next" value="{{ next }}">
     <label>아이디 <input type="text" name="username" value="{{ username or '' }}" required autofocus></label>
     <label>비밀번호 <input type="password" name="password" required></label>

@@ -6,10 +6,12 @@ import base64
 import hashlib
 import hmac
 import re
+import secrets
 import sqlite3
+from urllib.parse import urlsplit
 
 import bcrypt
-from fastapi import Request
+from fastapi import HTTPException, Request
 
 BCRYPT_ROUNDS = 12
 BCRYPT_SHA256_PREFIX = "bcrypt_sha256$"
@@ -136,3 +138,60 @@ def flash(request: Request, message: str, category: str = "info") -> None:
 
 def pop_flashes(request: Request) -> list:
     return request.session.pop("flash", [])
+
+
+def safe_next_url(next_url: str | None) -> str:
+    """Allow only internal relative paths starting with a single '/' (blocks open redirects)."""
+    if not next_url or not isinstance(next_url, str):
+        return "/"
+    if not next_url.startswith("/") or next_url.startswith("//") or next_url.startswith("/\\"):
+        return "/"
+    if "\\" in next_url or any(ord(ch) < 32 or ord(ch) == 127 for ch in next_url):
+        return "/"
+    parsed = urlsplit(next_url)
+    if parsed.scheme or parsed.netloc:
+        return "/"
+    return next_url
+
+
+def get_csrf_token(request: Request) -> str:
+    token = request.session.get("csrf_token")
+    if not isinstance(token, str) or len(token) < 32:
+        token = secrets.token_urlsafe(32)
+        request.session["csrf_token"] = token
+    return token
+
+
+async def verify_csrf(request: Request) -> None:
+    """FastAPI dependency protecting state-changing web requests against CSRF."""
+    if request.method in ("GET", "HEAD", "OPTIONS"):
+        return
+
+    sec_fetch_site = (request.headers.get("sec-fetch-site") or "").strip().lower()
+    if sec_fetch_site == "cross-site":
+        raise HTTPException(403, "잘못된 요청 출처입니다.")
+
+    origin = (request.headers.get("origin") or "").strip()
+    if origin and origin != "null":
+        expected_host = (request.headers.get("x-forwarded-host") or request.headers.get("host") or "").strip().lower()
+        origin_host = (urlsplit(origin).netloc or "").strip().lower()
+        if expected_host and origin_host != expected_host:
+            raise HTTPException(403, "잘못된 요청 출처입니다.")
+
+    expected = request.session.get("csrf_token")
+    submitted = request.headers.get("x-csrf-token")
+    if not submitted:
+        try:
+            form = await request.form()
+            val = form.get("csrf_token")
+            submitted = val if isinstance(val, str) else None
+        except Exception:
+            submitted = None
+
+    if (
+        not isinstance(expected, str)
+        or not isinstance(submitted, str)
+        or not expected
+        or not hmac.compare_digest(expected, submitted)
+    ):
+        raise HTTPException(403, "CSRF 토큰이 유효하지 않습니다. 페이지를 새로고침한 뒤 다시 시도해 주세요.")

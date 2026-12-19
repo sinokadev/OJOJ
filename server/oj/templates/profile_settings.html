@@ -12,6 +12,7 @@
     <p class="muted small">프로필 이미지는 <a href="https://gravatar.com" target="_blank" rel="noopener">Gravatar</a>에서 자동으로 불러옵니다.</p>
   </div>
   <form method="post" action="/settings/profile" class="problem-form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <label>Gravatar 이메일 <span class="muted small">(프로필 페이지에는 공개되지 않습니다)</span>
       <input type="text" name="email" value="{{ profile.email }}" placeholder="you@example.com" maxlength="120">
     </label>

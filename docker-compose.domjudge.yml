@@ -1,7 +1,9 @@
 # OJOJ Server + 공식 DOMjudge Judgehost(domjudge/judgehost) 구성
 #
-# 실행 예시:
-#   OJ_API_PASSWORD=change-me docker compose -f docker-compose.domjudge.yml up -d --build
+# 실행 예시 (.env 파일에 OJ_API_PASSWORD=<랜덤강력비밀번호> 설정 권장):
+#   OJ_API_PASSWORD=$(openssl rand -base64 24) docker compose -f docker-compose.domjudge.yml up -d --build
+#
+# 로컬 HTTP 테스트 시에는 OJ_HTTPS_ONLY=false 를 함께 지정하세요.
 #
 # 참고:
 # - 공식 domjudge/judgehost는 cgroups와 chroot 격리를 위해 privileged 권한과 /sys/fs/cgroup 마운트가 필요합니다.
@@ -13,7 +15,7 @@ services:
       context: .
       dockerfile: server/Dockerfile
     ports:
-      - "${OJ_PORT:-8000}:8000"
+      - "${OJ_BIND:-127.0.0.1}:${OJ_PORT:-8000}:8000"
     volumes:
       - ./data:/data
     environment:
@@ -21,7 +23,10 @@ services:
       OJ_DATA_DIR: /data
       OJ_API_URL: http://server:8000/api/v4
       OJ_API_USER: ${OJ_API_USER:-judgehost}
-      OJ_API_PASSWORD: ${OJ_API_PASSWORD:-ojoj-domjudge-secret}
+      OJ_API_PASSWORD: ${OJ_API_PASSWORD:?OJ_API_PASSWORD must be set in environment or .env}
+      OJ_HTTPS_ONLY: ${OJ_HTTPS_ONLY:-true}
+      OJ_ENABLE_DOCS: ${OJ_ENABLE_DOCS:-false}
+      OJ_INTERNAL_API_ONLY: ${OJ_INTERNAL_API_ONLY:-true}
     restart: unless-stopped
 
   judgehost:
@@ -37,7 +42,7 @@ services:
     environment:
       DOMSERVER_BASEURL: http://server:8000/
       JUDGEDAEMON_USERNAME: ${OJ_API_USER:-judgehost}
-      JUDGEDAEMON_PASSWORD: ${OJ_API_PASSWORD:-ojoj-domjudge-secret}
+      JUDGEDAEMON_PASSWORD: ${OJ_API_PASSWORD:?OJ_API_PASSWORD must be set in environment or .env}
       DAEMON_ID: "0"
       CONTAINER_TIMEZONE: Asia/Seoul
     restart: unless-stopped
