@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import hashlib
 import math
 import re
 import sqlite3
+from datetime import date, timedelta
 
 from fastapi import APIRouter, Depends, Form, HTTPException, Request
 from fastapi.responses import JSONResponse, RedirectResponse
@@ -268,6 +270,230 @@ def submission_detail(request: Request, submission_id: int, conn: sqlite3.Connec
         ).fetchall()
     progress = judging_progress(conn, [submission_id]).get(submission_id) if sub["result"] == "JG" else None
     return render(request, conn, "submission.html", sub=sub, can_view=can_view, judging=j, runs=runs, progress=progress)
+
+
+# --------------------------------------------------------------------------- users & profile
+
+
+def gravatar_url(email: str, username: str, size: int = 160) -> str:
+    clean = (email or "").strip().lower()
+    if clean:
+        h = hashlib.md5(clean.encode("utf-8")).hexdigest()
+        return f"https://www.gravatar.com/avatar/{h}?s={size}&d=identicon"
+    h = hashlib.md5(username.strip().lower().encode("utf-8")).hexdigest()
+    return f"https://www.gravatar.com/avatar/{h}?s={size}&d=identicon&f=y"
+
+
+def build_streak_data(conn: sqlite3.Connection, user_id: int) -> dict:
+    today = date.today()
+    start_365 = today - timedelta(days=364)
+    # Align grid start to Sunday (weekday(): Mon=0..Sun=6 -> (weekday()+1)%7 days since Sunday)
+    grid_start = start_365 - timedelta(days=(start_365.weekday() + 1) % 7)
+
+    daily: dict[str, tuple[int, int]] = {}
+    all_ac_dates: list[date] = []
+    for r in conn.execute(
+        """
+        SELECT substr(submitted_at, 1, 10) AS d,
+               COUNT(*) AS total,
+               COALESCE(SUM(result = 'AC'), 0) AS ac
+        FROM submissions
+        WHERE user_id = ?
+        GROUP BY d
+        ORDER BY d
+        """,
+        (user_id,),
+    ):
+        daily[r["d"]] = (r["total"], r["ac"])
+        if r["ac"] > 0:
+            try:
+                all_ac_dates.append(date.fromisoformat(r["d"]))
+            except ValueError:
+                pass
+
+    # Compute current streak & longest streak based on AC days
+    longest = 0
+    run = 0
+    prev: date | None = None
+    for d in all_ac_dates:
+        if prev is not None and (d - prev).days == 1:
+            run += 1
+        else:
+            run = 1
+        if run > longest:
+            longest = run
+        prev = d
+
+    current = 0
+    ac_set = set(all_ac_dates)
+    cursor = today if today in ac_set else (today - timedelta(days=1))
+    while cursor in ac_set:
+        current += 1
+        cursor -= timedelta(days=1)
+
+    # Build weeks (columns) x 7 days (Sun..Sat rows)
+    weeks: list[list[dict]] = []
+    month_labels: list[dict] = []
+    last_month = None
+    cur = grid_start
+    col = 0
+    year_submits = 0
+    year_ac_days = 0
+    while cur <= today:
+        week: list[dict] = []
+        month_shown = False
+        for _ in range(7):
+            ds = cur.isoformat()
+            in_range = start_365 <= cur <= today
+            total, ac = daily.get(ds, (0, 0))
+            if in_range:
+                year_submits += total
+                if ac > 0:
+                    year_ac_days += 1
+                if not month_shown and cur.month != last_month and cur.day <= 7:
+                    month_labels.append({"col": col, "label": f"{cur.month}월"})
+                    last_month = cur.month
+                    month_shown = True
+            # Level 0..4 based on AC count (or 1 if submitted but no AC yet)
+            if not in_range or total == 0:
+                level = 0
+            elif ac == 0:
+                level = 1
+            elif ac == 1:
+                level = 2
+            elif ac <= 3:
+                level = 3
+            else:
+                level = 4
+            week.append({
+                "date": ds,
+                "in_range": in_range,
+                "total": total,
+                "ac": ac,
+                "level": level,
+            })
+            cur += timedelta(days=1)
+        weeks.append(week)
+        col += 1
+
+    return {
+        "weeks": weeks,
+        "month_labels": month_labels,
+        "current": current,
+        "longest": longest,
+        "year_submits": year_submits,
+        "year_ac_days": year_ac_days,
+    }
+
+
+@router.get("/users/{username}")
+def user_profile(request: Request, username: str, conn: sqlite3.Connection = Depends(get_db)):
+    me = current_user(request, conn)
+    profile = conn.execute(
+        "SELECT id, username, is_admin, email, bio, created_at FROM users WHERE username = ?",
+        (username,),
+    ).fetchone()
+    if profile is None:
+        raise HTTPException(404, "사용자를 찾을 수 없습니다.")
+
+    public_filter = "" if (me and me["is_admin"]) else "AND p.is_public = 1"
+
+    solved = conn.execute(
+        f"""
+        SELECT p.id, p.title
+        FROM problems p
+        WHERE EXISTS (
+            SELECT 1 FROM submissions s
+            WHERE s.user_id = ? AND s.problem_id = p.id AND s.result = 'AC'
+        ) {public_filter}
+        ORDER BY p.id
+        """,
+        (profile["id"],),
+    ).fetchall()
+
+    failed = conn.execute(
+        f"""
+        SELECT p.id, p.title
+        FROM problems p
+        WHERE EXISTS (
+            SELECT 1 FROM submissions s
+            WHERE s.user_id = ? AND s.problem_id = p.id
+        ) AND NOT EXISTS (
+            SELECT 1 FROM submissions s
+            WHERE s.user_id = ? AND s.problem_id = p.id AND s.result = 'AC'
+        ) {public_filter}
+        ORDER BY p.id
+        """,
+        (profile["id"], profile["id"]),
+    ).fetchall()
+
+    lang_rows = conn.execute(
+        """
+        SELECT language,
+               COUNT(*) AS total,
+               COALESCE(SUM(result = 'AC'), 0) AS ac,
+               COUNT(DISTINCT CASE WHEN result = 'AC' THEN problem_id END) AS solved_problems
+        FROM submissions
+        WHERE user_id = ?
+        GROUP BY language
+        ORDER BY total DESC, language
+        """,
+        (profile["id"],),
+    ).fetchall()
+
+    total_submits = sum(r["total"] for r in lang_rows)
+    languages = [
+        {
+            "id": r["language"],
+            "name": config.LANGUAGES.get(r["language"], {}).get("name", r["language"]),
+            "total": r["total"],
+            "ac": r["ac"],
+            "solved_problems": r["solved_problems"],
+            "pct": round(r["total"] * 100 / total_submits, 1) if total_submits else 0.0,
+        }
+        for r in lang_rows
+    ]
+
+    streak = build_streak_data(conn, profile["id"])
+    avatar = gravatar_url(profile["email"], profile["username"], size=180)
+    is_me = bool(me and me["id"] == profile["id"])
+
+    return render(
+        request,
+        conn,
+        "user.html",
+        profile=profile,
+        avatar=avatar,
+        is_me=is_me,
+        solved=solved,
+        failed=failed,
+        languages=languages,
+        total_submits=total_submits,
+        streak=streak,
+    )
+
+
+@router.get("/settings/profile")
+def profile_settings_form(request: Request, conn: sqlite3.Connection = Depends(get_db)):
+    me = require_user(request, conn)
+    row = conn.execute("SELECT id, username, email, bio FROM users WHERE id = ?", (me["id"],)).fetchone()
+    avatar = gravatar_url(row["email"], row["username"], size=160)
+    return render(request, conn, "profile_settings.html", profile=row, avatar=avatar)
+
+
+@router.post("/settings/profile")
+def profile_settings_save(
+    request: Request,
+    email: str = Form(""),
+    bio: str = Form(""),
+    conn: sqlite3.Connection = Depends(get_db),
+):
+    me = require_user(request, conn)
+    email = email.strip()[:120]
+    bio = bio.replace("\r\n", "\n").strip()[:500]
+    conn.execute("UPDATE users SET email = ?, bio = ? WHERE id = ?", (email, bio, me["id"]))
+    flash(request, "프로필이 저장되었습니다.", "success")
+    return RedirectResponse(f"/users/{me['username']}", status_code=303)
 
 
 # --------------------------------------------------------------------------- auth

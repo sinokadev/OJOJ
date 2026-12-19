@@ -1,0 +1,139 @@
+{% extends "base.html" %}
+{% block title %}{{ profile.username }} - {{ site_name }}{% endblock %}
+{% block content %}
+<div class="profile-header">
+  <img class="avatar" src="{{ avatar }}" alt="{{ profile.username }}" width="96" height="96">
+  <div class="profile-meta">
+    <div class="profile-title">
+      <h1>{{ profile.username }}</h1>
+      {% if profile.is_admin %}<span class="tag tag-ac">관리자</span>{% endif %}
+      <span class="spacer"></span>
+      <a class="btn small" href="/status?user={{ profile.username }}">제출 내역</a>
+      {% if is_me %}<a class="btn btn-primary small" href="/settings/profile">프로필 수정</a>{% endif %}
+    </div>
+    {% if profile.bio %}
+      <p class="profile-bio">{{ profile.bio }}</p>
+    {% elif is_me %}
+      <p class="profile-bio muted">소개가 비어 있습니다. <a href="/settings/profile">프로필 수정</a>에서 소개와 Gravatar 이메일을 설정해 보세요.</p>
+    {% endif %}
+    <div class="profile-sub muted small">가입일: {{ profile.created_at[:10] }}</div>
+  </div>
+</div>
+
+<div class="stats-grid">
+  <div class="card"><div class="card-num">{{ solved | length }}</div><div class="muted small">맞은 문제</div></div>
+  <div class="card"><div class="card-num">{{ failed | length }}</div><div class="muted small">시도했지만 맞지 못한 문제</div></div>
+  <div class="card"><div class="card-num">{{ total_submits }}</div><div class="muted small">총 제출</div></div>
+  <div class="card"><div class="card-num">{{ streak.current }}일</div><div class="muted small">현재 스트릭 (최장 {{ streak.longest }}일)</div></div>
+</div>
+
+<section class="profile-section">
+  <div class="section-head">
+    <h2>스트릭</h2>
+    <span class="muted small">최근 1년 · 제출 {{ streak.year_submits }}회 · 정답 {{ streak.year_ac_days }}일</span>
+  </div>
+  <div class="streak-box">
+    <div class="streak-scroll">
+      <div class="streak-months" style="grid-template-columns: 24px repeat({{ streak.weeks | length }}, 13px);">
+        <span></span>
+        {% set m_map = {} %}
+        {% for m in streak.month_labels %}{% set _ = m_map.update({m.col: m.label}) %}{% endfor %}
+        {% for i in range(streak.weeks | length) %}
+          <span class="streak-month">{{ m_map.get(i, '') }}</span>
+        {% endfor %}
+      </div>
+      <div class="streak-body">
+        <div class="streak-days">
+          <span></span><span>월</span><span></span><span>수</span><span></span><span>금</span><span></span>
+        </div>
+        <div class="streak-grid">
+          {% for week in streak.weeks %}
+          <div class="streak-col">
+            {% for cell in week %}
+              {% if cell.in_range %}
+                <span class="streak-cell lvl-{{ cell.level }}" title="{{ cell.date }} · 제출 {{ cell.total }} / 정답 {{ cell.ac }}"></span>
+              {% else %}
+                <span class="streak-cell empty"></span>
+              {% endif %}
+            {% endfor %}
+          </div>
+          {% endfor %}
+        </div>
+      </div>
+    </div>
+    <div class="streak-legend small muted">
+      <span>적음</span>
+      <span class="streak-cell lvl-0"></span>
+      <span class="streak-cell lvl-1"></span>
+      <span class="streak-cell lvl-2"></span>
+      <span class="streak-cell lvl-3"></span>
+      <span class="streak-cell lvl-4"></span>
+      <span>많음</span>
+    </div>
+  </div>
+</section>
+
+<section class="profile-section">
+  <div class="section-head">
+    <h2>맞은 문제</h2>
+    <span class="muted small">{{ solved | length }}문제</span>
+  </div>
+  <div class="problem-list-box">
+    {% if solved %}
+      <div class="problem-links">
+        {% for p in solved %}<a class="plink plink-ac" href="/problems/{{ p.id }}" title="{{ p.id }}번: {{ p.title }}">{{ p.id }}</a>{% endfor %}
+      </div>
+    {% else %}
+      <span class="muted small">아직 맞은 문제가 없습니다.</span>
+    {% endif %}
+  </div>
+</section>
+
+<section class="profile-section">
+  <div class="section-head">
+    <h2>시도했지만 맞지 못한 문제</h2>
+    <span class="muted small">{{ failed | length }}문제</span>
+  </div>
+  <div class="problem-list-box">
+    {% if failed %}
+      <div class="problem-links">
+        {% for p in failed %}<a class="plink plink-wa" href="/problems/{{ p.id }}" title="{{ p.id }}번: {{ p.title }}">{{ p.id }}</a>{% endfor %}
+      </div>
+    {% else %}
+      <span class="muted small">시도 후 실패한 문제가 없습니다.</span>
+    {% endif %}
+  </div>
+</section>
+
+<section class="profile-section">
+  <div class="section-head">
+    <h2>사용한 언어</h2>
+    <span class="muted small">{{ languages | length }}개</span>
+  </div>
+  {% if languages %}
+  <table class="table">
+    <thead>
+      <tr><th>언어</th><th class="num">제출</th><th class="num">정답</th><th class="num">맞은 문제</th><th style="width:35%">비율</th></tr>
+    </thead>
+    <tbody>
+    {% for l in languages %}
+      <tr>
+        <td><a href="/status?user={{ profile.username }}&language={{ l.id }}"><b>{{ l.name }}</b></a></td>
+        <td class="num">{{ l.total }}</td>
+        <td class="num">{{ l.ac }}</td>
+        <td class="num">{{ l.solved_problems }}</td>
+        <td>
+          <div class="lang-bar-wrap">
+            <div class="lang-bar" style="width: {{ l.pct }}%"></div>
+            <span class="small muted">{{ l.pct }}%</span>
+          </div>
+        </td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+    <p class="muted small">아직 제출 기록이 없습니다.</p>
+  {% endif %}
+</section>
+{% endblock %}

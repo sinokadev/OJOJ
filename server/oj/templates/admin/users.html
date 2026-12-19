@@ -1,14 +1,17 @@
 {% extends "base.html" %}
 {% block title %}사용자 관리 - {{ site_name }}{% endblock %}
 {% block content %}
-<h1>사용자</h1>
+<div class="page-head">
+  <h1>사용자</h1>
+  <a class="btn" href="/admin">관리 대시보드</a>
+</div>
 <table class="table">
   <thead><tr><th class="num">ID</th><th>아이디</th><th>권한</th><th class="num">제출</th><th class="num">맞힌 문제</th><th>가입일</th><th></th></tr></thead>
   <tbody>
   {% for u in users %}
     <tr>
       <td class="num">{{ u.id }}</td>
-      <td><a href="/status?user={{ u.username }}">{{ u.username }}</a></td>
+      <td><a href="/users/{{ u.username }}">{{ u.username }}</a></td>
       <td>{% if u.is_admin %}<span class="tag tag-ac">관리자</span>{% else %}사용자{% endif %}</td>
       <td class="num">{{ u.submit_count }}</td>
       <td class="num">{{ u.solved }}</td>

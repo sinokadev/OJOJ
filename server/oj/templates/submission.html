@@ -17,7 +17,7 @@
   <tbody>
     <tr data-sid="{{ sub.id }}" {% if sub.result in ('PD', 'JG') %}data-pending data-reload{% endif %}>
       <td class="num">{{ sub.id }}</td>
-      <td><a href="/status?user={{ sub.username }}">{{ sub.username }}</a></td>
+      <td><a href="/users/{{ sub.username }}">{{ sub.username }}</a></td>
       <td><a href="/problems/{{ sub.problem_id }}">{{ sub.problem_id }}번 {{ sub.title }}</a></td>
       <td class="col-result">{{ result_badge(sub.result, progress) }}</td>
       <td class="num col-memory">{% if sub.memory_kb is not none %}{{ sub.memory_kb }} <span class="unit">KB</span>{% endif %}</td>

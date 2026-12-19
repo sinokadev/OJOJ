@@ -2,7 +2,9 @@
 {% from "_macros.html" import pagination, result_badge %}
 {% block title %}채점 현황 - {{ site_name }}{% endblock %}
 {% block content %}
-<h1>채점 현황</h1>
+<div class="page-head">
+  <h1>채점 현황</h1>
+</div>
 <form method="get" action="/status" class="filters">
   <input type="text" name="problem_id" value="{{ filters.problem_id }}" placeholder="문제 번호" size="8">
   <input type="text" name="user" value="{{ filters.user }}" placeholder="아이디" size="12">
@@ -31,7 +33,7 @@
   {% for s in subs %}
     <tr data-sid="{{ s.id }}" {% if s.result in ('PD', 'JG') %}data-pending{% endif %}>
       <td class="num">{% if s.can_view %}<a href="/submissions/{{ s.id }}">{{ s.id }}</a>{% else %}{{ s.id }}{% endif %}</td>
-      <td><a href="/status?user={{ s.username }}">{{ s.username }}</a></td>
+      <td><a href="/users/{{ s.username }}">{{ s.username }}</a></td>
       <td class="num"><a href="/problems/{{ s.problem_id }}" title="{{ s.title }}">{{ s.problem_id }}</a></td>
       <td class="col-result">{% if s.can_view and s.result == 'CE' %}<a href="/submissions/{{ s.id }}">{{ result_badge(s.result, s.progress) }}</a>{% else %}{{ result_badge(s.result, s.progress) }}{% endif %}</td>
       <td class="num col-memory">{% if s.memory_kb is not none %}{{ s.memory_kb }} <span class="unit">KB</span>{% endif %}</td>

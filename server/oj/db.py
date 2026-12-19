@@ -14,6 +14,8 @@ CREATE TABLE IF NOT EXISTS users (
     username      TEXT NOT NULL UNIQUE COLLATE NOCASE,
     password_hash TEXT NOT NULL,
     is_admin      INTEGER NOT NULL DEFAULT 0,
+    email         TEXT NOT NULL DEFAULT '',
+    bio           TEXT NOT NULL DEFAULT '',
     created_at    TEXT NOT NULL
 );
 
@@ -165,6 +167,11 @@ def init_db() -> None:
     try:
         conn.execute("PRAGMA journal_mode = WAL")
         conn.executescript(SCHEMA)
+        user_cols = {r["name"] for r in conn.execute("PRAGMA table_info(users)")}
+        if "email" not in user_cols:
+            conn.execute("ALTER TABLE users ADD COLUMN email TEXT NOT NULL DEFAULT ''")
+        if "bio" not in user_cols:
+            conn.execute("ALTER TABLE users ADD COLUMN bio TEXT NOT NULL DEFAULT ''")
         if conn.execute("SELECT COUNT(*) FROM problems").fetchone()[0] == 0:
             ts = now()
             with transaction(conn):

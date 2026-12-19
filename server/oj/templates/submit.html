@@ -1,7 +1,10 @@
 {% extends "base.html" %}
 {% block title %}제출 - {{ p.id }}번 - {{ site_name }}{% endblock %}
 {% block content %}
-<h1>제출 · <a href="/problems/{{ p.id }}">{{ p.id }}번 {{ p.title }}</a></h1>
+<div class="page-head">
+  <h1>제출 · <a href="/problems/{{ p.id }}">{{ p.id }}번 {{ p.title }}</a></h1>
+  <a class="btn" href="/problems/{{ p.id }}">문제 보기</a>
+</div>
 <form method="post" action="/problems/{{ p.id }}/submit" class="submit-form">
   <div class="row">
     <label for="language">언어</label>

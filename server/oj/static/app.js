@@ -56,7 +56,6 @@ document.addEventListener("DOMContentLoaded", () => {
       editor.classList.remove("no-hl");
       const opt = langSel ? langSel.selectedOptions[0] : null;
       const lang = opt && opt.dataset.hljs ? opt.dataset.hljs : "plaintext";
-      // Trailing space after final newline keeps scroll height aligned with textarea
       const text = ta.value.endsWith("\n") ? ta.value + " " : ta.value;
       try {
         code.innerHTML = hljs.highlight(text, { language: lang }).value;

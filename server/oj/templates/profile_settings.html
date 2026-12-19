@@ -1,0 +1,26 @@
+{% extends "base.html" %}
+{% block title %}프로필 수정 - {{ site_name }}{% endblock %}
+{% block content %}
+<div class="page-head">
+  <h1>프로필 수정</h1>
+  <a class="btn" href="/users/{{ profile.username }}">내 프로필로 돌아가기</a>
+</div>
+
+<div class="profile-settings">
+  <div class="avatar-preview">
+    <img class="avatar" src="{{ avatar }}" alt="{{ profile.username }}" width="96" height="96">
+    <p class="muted small">프로필 이미지는 <a href="https://gravatar.com" target="_blank" rel="noopener">Gravatar</a>에서 자동으로 불러옵니다.</p>
+  </div>
+  <form method="post" action="/settings/profile" class="problem-form">
+    <label>Gravatar 이메일 <span class="muted small">(프로필 페이지에는 공개되지 않습니다)</span>
+      <input type="text" name="email" value="{{ profile.email }}" placeholder="you@example.com" maxlength="120">
+    </label>
+    <label>소개 <span class="muted small">(최대 500자)</span>
+      <textarea name="bio" rows="5" maxlength="500" placeholder="간단한 자기소개를 적어주세요.">{{ profile.bio }}</textarea>
+    </label>
+    <div>
+      <button class="btn btn-primary" type="submit">저장</button>
+    </div>
+  </form>
+</div>
+{% endblock %}
