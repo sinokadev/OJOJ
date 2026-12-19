@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}{{ site_name }}{% endblock %}</title>
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css">
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/highlightjs/cdn-release@11.10.0/build/styles/github.min.css">
+  <link rel="stylesheet" href="/static/style.css">
+  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js"></script>
+  <script defer src="https://cdn.jsdelivr.net/gh/highlightjs/cdn-release@11.10.0/build/highlight.min.js"></script>
+  <script defer src="/static/app.js"></script>
+</head>
+<body>
+<header class="topbar">
+  <div class="container nav">
+    <a class="brand" href="/">{{ site_name }}</a>
+    <a href="/problems">문제</a>
+    <a href="/status">채점 현황</a>
+    {% if user and user.is_admin %}<a href="/admin">관리</a>{% endif %}
+    <span class="spacer"></span>
+    {% if user %}
+      <a href="/status?user={{ user.username }}"><b>{{ user.username }}</b></a>
+      <form method="post" action="/logout" class="inline"><button class="link">로그아웃</button></form>
+    {% else %}
+      <a href="/login">로그인</a>
+      <a href="/register">회원가입</a>
+    {% endif %}
+  </div>
+</header>
+<main class="container">
+  {% for cat, msg in flashes %}
+    <div class="flash flash-{{ cat }}">{{ msg }}</div>
+  {% endfor %}
+  {% block content %}{% endblock %}
+</main>
+<footer class="container footer">{{ site_name }} · self-hosted online judge</footer>
+</body>
+</html>

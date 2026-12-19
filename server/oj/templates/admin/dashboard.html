@@ -1,0 +1,63 @@
+{% extends "base.html" %}
+{% block title %}관리 - {{ site_name }}{% endblock %}
+{% block content %}
+<div class="page-head">
+  <h1>관리</h1>
+  <div class="actions">
+    <a class="btn btn-primary" href="/admin/problems/new">새 문제</a>
+    <a class="btn" href="/admin/users">사용자</a>
+  </div>
+</div>
+
+<div class="cards">
+  <div class="card"><div class="card-num">{{ queue.pending or 0 }}</div><div>채점 대기</div></div>
+  <div class="card"><div class="card-num">{{ queue.judging or 0 }}</div><div>채점 중</div></div>
+  <div class="card">
+    <div class="card-num">{{ queue.errors or 0 }}</div><div>채점 오류</div>
+    {% if queue.errors %}
+    <form method="post" action="/admin/rejudge-errors"><button class="btn small">모두 재채점</button></form>
+    {% endif %}
+  </div>
+</div>
+
+<h2>Judgehosts</h2>
+<table class="table">
+  <thead><tr><th>호스트</th><th>상태</th><th>마지막 폴링</th><th></th></tr></thead>
+  <tbody>
+  {% for j in judgehosts %}
+    <tr>
+      <td>{{ j.hostname }}</td>
+      <td>{% if j.active %}<span class="tag tag-ac">활성</span>{% else %}<span class="tag">비활성</span>{% endif %}</td>
+      <td class="muted">{{ j.polltime }}</td>
+      <td><form method="post" action="/admin/judgehosts/{{ j.hostname }}/toggle" class="inline">
+        <button class="btn small">{% if j.active %}비활성화{% else %}활성화{% endif %}</button></form></td>
+    </tr>
+  {% else %}
+    <tr><td colspan="4" class="empty">연결된 judgehost 가 없습니다. <code>cd judge && uv run python -m judgedaemon</code> 으로 실행하세요.</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+
+<h2>문제</h2>
+<table class="table">
+  <thead><tr><th class="num">번호</th><th>제목</th><th>출처</th><th>제한</th><th class="num">테스트케이스</th><th>공개</th><th></th></tr></thead>
+  <tbody>
+  {% for p in problems %}
+    <tr>
+      <td class="num"><a href="/problems/{{ p.id }}">{{ p.id }}</a></td>
+      <td>{{ p.title }}</td>
+      <td class="muted">{{ p.source }}</td>
+      <td class="small">{{ p.time_limit_ms | tl }} / {{ p.memory_limit_mb }} MB</td>
+      <td class="num">{{ p.tc_count }} <span class="muted small">(예제 {{ p.sample_count }})</span></td>
+      <td>{% if p.is_public %}공개{% else %}<span class="tag">비공개</span>{% endif %}</td>
+      <td class="actions-cell">
+        <a class="btn small" href="/admin/problems/{{ p.id }}/edit">수정</a>
+        <a class="btn small" href="/admin/problems/{{ p.id }}/testcases">테스트케이스</a>
+      </td>
+    </tr>
+  {% else %}
+    <tr><td colspan="7" class="empty">문제가 없습니다.</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% endblock %}

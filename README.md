@@ -1,0 +1,146 @@
+# OJOJ
+
+Forgejo처럼 개인이나 소규모 팀이 직접 설치해 사용할 수 있는 **문제 아카이브 중심의 설치형 온라인 저지(OJ)**입니다.  
+대회 기능을 제외하고 BOJ 스타일의 문제 아카이브, 코드 제출/채점, 채점 현황, 문제 및 테스트케이스 관리에 집중했습니다.
+
+## 주요 기능
+
+- **문제 아카이브 (1000번부터 시작)**
+  - 문제 목록: 문제 번호, 제목, 출처, 맞힌 사람, 제출 수, 정답 비율, 검색
+  - 문제 상세: Markdown + KaTeX 수식 렌더링, 시간/메모리 제한, 출처, 예제 입출력 복사
+  - 최초 실행 시 **1000번 `A+B`** 문제와 테스트케이스 5개가 자동으로 생성됩니다.
+- **코드 제출 및 채점**
+  - 파일 업로드 없이 코드 복붙 제출 + `highlight.js` 기반 코드 하이라이팅 에디터
+  - 지원 언어: **C++17** (`g++ -std=gnu++17 -O2`), **Python 3**
+  - 채점 결과: `AC`, `WA`, `TLE`, `MLE`, `OLE`, `RE`, `CE`
+  - 채점 격리: C로 작성된 `runguard` 헬퍼(`subprocess` + `setrlimit` + `wait4` 기반 CPU/Wall 시간 및 RSS 메모리 측정)
+- **채점 현황**
+  - 제출 번호, 아이디, 문제 번호, 결과(실시간 폴링), 메모리, 시간, 언어, 코드 길이, 제출 시각 표시 및 필터링
+- **문제 및 테스트케이스 관리**
+  - 문제 등록/수정/삭제, 공개/비공개 설정, 재채점
+  - 테스트케이스 개별 입력·파일 업로드, ZIP 일괄 업로드(`.in`/`.out` 또는 `.ans`), 순서 변경, 예제 지정
+  - 첫 번째로 회원가입하는 사용자에게 자동으로 관리자 권한이 부여됩니다.
+- **DOMjudge 호환 Judgehost REST API**
+  - `server/`와 `judge/`가 HTTP Basic Auth + DOMjudge v4 호환 REST API(`/api/v4/...`)로 통신합니다.
+  - 자세한 명세는 [`docs/judgehost-api.md`](docs/judgehost-api.md)를 참고하세요.
+
+## 디렉토리 구조
+
+```text
+OJOJ/
+├── README.md
+├── docs/
+│   └── judgehost-api.md         # 설계 및 DOMjudge 호환 API 명세
+├── server/                      # FastAPI + Jinja2 SSR 웹 서버 (uv 프로젝트)
+│   ├── pyproject.toml
+│   └── oj/
+│       ├── __main__.py          # CLI (serve / create-admin)
+│       ├── config.py            # 경로, 언어, 결과 코드, 시크릿 설정
+│       ├── db.py                # SQLite 스키마 및 1000번 A+B 초기 시드
+│       ├── judging.py           # 채점 큐, 판정 확정, 재채점
+│       ├── markdown_render.py   # Markdown + KaTeX 수식 보호 렌더러
+│       ├── security.py          # 비밀번호 해시, 세션 인증
+│       ├── testcases.py         # data/testcases 파일 저장소
+│       ├── main.py              # FastAPI 앱
+│       ├── routes/              # web.py, admin.py, judgehost_api.py
+│       ├── templates/           # Jinja2 템플릿
+│       └── static/              # style.css, app.js
+├── judge/                       # 독립 채점 데몬 (uv 프로젝트, 외부 의존성 없음)
+│   ├── pyproject.toml
+│   └── judgedaemon/
+│       ├── __main__.py          # CLI 엔트리포인트
+│       ├── api.py               # DOMjudge 호환 REST 클라이언트
+│       ├── daemon.py            # next-judging 폴링 및 채점 루프
+│       ├── languages.py         # C++17, Python 3 컴파일/실행 스펙
+│       ├── sandbox.py           # runguard 빌드/실행 및 판정 분류
+│       └── runguard.c           # rlimit + wait4 기반 실행 감시 도구
+└── data/                        # 공통 런타임 데이터 (git 제외)
+    ├── oj.sqlite3               # SQLite DB (서버 첫 실행 시 자동 생성)
+    ├── testcases/{문제번호}/    # 테스트케이스 파일 (.in / .out)
+    ├── restapi.secret           # judgehost 인증 정보 (자동 생성)
+    └── secret_key               # 세션 서명 키 (자동 생성)
+```
+
+## 요구 사항
+
+- Linux 환경 (runguard의 `setrlimit` / `wait4` 사용)
+- Python 3.11+
+- [`uv`](https://docs.astral.sh/uv/)
+- `g++` (C++17 채점 및 `runguard.c` 자동 빌드용)
+
+## 실행 방법 (`uv` 기반)
+
+### 1. 환경 세팅
+
+```bash
+# 서버 의존성 설치
+cd server
+uv sync
+
+# 저지 환경 세팅 (외부 의존성 없음)
+cd ../judge
+uv sync
+```
+
+### 2. 서버(`server`) 실행
+
+```bash
+cd server
+uv run python -m oj serve --host 127.0.0.1 --port 8000
+```
+
+서버를 처음 실행하면 `data/` 디렉토리에 다음 파일이 자동 생성됩니다.
+- `data/oj.sqlite3` (1000번 `A+B` 문제 포함)
+- `data/testcases/1000/` (예제 1개 포함 총 5개 테스트케이스)
+- `data/restapi.secret` (judgehost 접속 URL 및 계정)
+- `data/secret_key` (세션 서명 키)
+
+> CLI로 관리자 계정을 미리 만들 수도 있습니다:
+> ```bash
+> cd server
+> uv run python -m oj create-admin admin
+> ```
+
+### 3. 저지(`judge`) 실행
+
+새 터미널에서 실행합니다. 기본적으로 `../data/restapi.secret`을 읽어 서버에 자동 연결하며, 처음 실행 시 `runguard.c`를 자동 컴파일합니다.
+
+```bash
+cd judge
+uv run python -m judgedaemon
+```
+
+여러 대의 저지 워커를 띄우거나 원격 서버에 붙일 때:
+
+```bash
+cd judge
+uv run python -m judgedaemon \
+  --hostname judge-2 \
+  --api-url http://127.0.0.1:8000/api/v4 \
+  --user judgehost \
+  --password <restapi.secret의 비밀번호>
+```
+
+> 운영 환경에서 제출 코드를 별도 비권한 계정으로 실행하려면 root 권한에서 `--run-user nobody` 옵션을 지정할 수 있습니다.
+
+### 4. 1000번 문제(`A+B`) 제출 및 채점 확인
+
+1. 브라우저에서 `http://127.0.0.1:8000` 접속
+2. 우측 상단 **회원가입**으로 계정 생성 (첫 가입자는 자동으로 관리자 권한 획득)
+3. 문제 목록에서 **1000번 A+B** 클릭 → **제출** 클릭
+4. 언어 선택 후 코드 붙여넣기:
+   - **Python 3**:
+     ```python
+     a, b = map(int, input().split())
+     print(a + b)
+     ```
+   - **C++17**:
+     ```cpp
+     #include <iostream>
+     int main() {
+         int a, b;
+         std::cin >> a >> b;
+         std::cout << a + b << '\n';
+     }
+     ```
+5. 제출하면 **채점 현황**(`/status`)으로 이동하며, `judge`가 채점을 완료하는 즉시 결과(`맞았습니다!!`), 실행 시간, 메모리가 자동으로 갱신됩니다.

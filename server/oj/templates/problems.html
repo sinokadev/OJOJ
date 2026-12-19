@@ -1,0 +1,36 @@
+{% extends "base.html" %}
+{% from "_macros.html" import pagination %}
+{% block title %}문제 - {{ site_name }}{% endblock %}
+{% block content %}
+<div class="page-head">
+  <h1>문제</h1>
+  <form method="get" action="/problems" class="search">
+    <input type="text" name="q" value="{{ q }}" placeholder="번호, 제목, 출처 검색">
+    <button>검색</button>
+  </form>
+</div>
+<table class="table">
+  <thead>
+    <tr><th class="num">문제</th><th>제목</th><th>출처</th><th class="num">맞힌 사람</th><th class="num">제출</th><th class="num">정답 비율</th></tr>
+  </thead>
+  <tbody>
+  {% for p in problems %}
+    <tr class="{% if p.my %}my-{{ p.my }}{% endif %}">
+      <td class="num"><a href="/problems/{{ p.id }}">{{ p.id }}</a></td>
+      <td>
+        <a href="/problems/{{ p.id }}">{{ p.title }}</a>
+        {% if not p.is_public %}<span class="tag">비공개</span>{% endif %}
+        {% if p.my == 'solved' %}<span class="tag tag-ac">해결</span>{% elif p.my == 'tried' %}<span class="tag tag-wa">시도</span>{% endif %}
+      </td>
+      <td class="muted">{{ p.source }}</td>
+      <td class="num"><a href="/status?problem_id={{ p.id }}&result=AC">{{ p.solved_users }}</a></td>
+      <td class="num"><a href="/status?problem_id={{ p.id }}">{{ p.submit_count }}</a></td>
+      <td class="num">{{ p.ratio }}</td>
+    </tr>
+  {% else %}
+    <tr><td colspan="6" class="empty">문제가 없습니다.</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+{{ pagination(pg, "/problems", ("q=" ~ q) if q else "") }}
+{% endblock %}

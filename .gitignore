@@ -1,0 +1,11 @@
+# Python / uv
+__pycache__/
+*.py[cod]
+.venv/
+
+# Judge cache & scratch
+judge/.cache/
+
+# Runtime data (DB, testcases, secrets)
+data/*
+!data/.gitkeep

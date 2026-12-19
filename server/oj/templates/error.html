@@ -1,0 +1,9 @@
+{% extends "base.html" %}
+{% block title %}오류 {{ status }} - {{ site_name }}{% endblock %}
+{% block content %}
+<div class="auth-box">
+  <h1>{{ status }}</h1>
+  <p>{{ message }}</p>
+  <p><a href="/">처음으로</a></p>
+</div>
+{% endblock %}

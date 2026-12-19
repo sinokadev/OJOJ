@@ -1,0 +1,70 @@
+{% extends "base.html" %}
+{% from "_macros.html" import result_badge %}
+{% block title %}제출 #{{ sub.id }} - {{ site_name }}{% endblock %}
+{% block content %}
+<div class="page-head">
+  <h1>제출 #{{ sub.id }}</h1>
+  {% if user and user.is_admin %}
+  <form method="post" action="/admin/submissions/{{ sub.id }}/rejudge" class="inline">
+    <button class="btn">재채점</button>
+  </form>
+  {% endif %}
+</div>
+<table class="table status-table" data-status-table>
+  <thead>
+    <tr><th class="num">제출 번호</th><th>아이디</th><th>문제</th><th>결과</th><th class="num">메모리</th><th class="num">시간</th><th>언어</th><th class="num">코드 길이</th><th>제출한 시간</th></tr>
+  </thead>
+  <tbody>
+    <tr data-sid="{{ sub.id }}" {% if sub.result in ('PD', 'JG') %}data-pending data-reload{% endif %}>
+      <td class="num">{{ sub.id }}</td>
+      <td><a href="/status?user={{ sub.username }}">{{ sub.username }}</a></td>
+      <td><a href="/problems/{{ sub.problem_id }}">{{ sub.problem_id }}번 {{ sub.title }}</a></td>
+      <td class="col-result">{{ result_badge(sub.result) }}</td>
+      <td class="num col-memory">{% if sub.memory_kb is not none %}{{ sub.memory_kb }} <span class="unit">KB</span>{% endif %}</td>
+      <td class="num col-time">{% if sub.time_ms is not none %}{{ sub.time_ms }} <span class="unit">ms</span>{% endif %}</td>
+      <td>{{ LANGUAGES[sub.language].name }}</td>
+      <td class="num">{{ sub.code_length }} <span class="unit">B</span></td>
+      <td class="muted">{{ sub.submitted_at }}</td>
+    </tr>
+  </tbody>
+</table>
+
+{% if can_view %}
+  {% if judging and judging.output_compile and (sub.result == 'CE' or (user and user.is_admin)) %}
+  <h2>컴파일 메시지</h2>
+  <pre class="output">{{ judging.output_compile }}</pre>
+  {% endif %}
+
+  {% if judging and judging.error and user and user.is_admin %}
+  <h2>채점 오류</h2>
+  <pre class="output">{{ judging.error }}</pre>
+  {% endif %}
+
+  <h2>소스 코드</h2>
+  <pre class="source"><code class="language-{{ LANGUAGES[sub.language].hljs }}">{{ sub.source }}</code></pre>
+
+  {% if runs %}
+  <h2>테스트케이스별 결과 <span class="muted small">(관리자 전용 · judgehost: {{ judging.judgehost }})</span></h2>
+  <table class="table">
+    <thead><tr><th class="num">#</th><th>결과</th><th class="num">시간</th><th class="num">메모리</th><th>상세</th></tr></thead>
+    <tbody>
+    {% for r in runs %}
+      <tr>
+        <td class="num">{{ r.rank or '-' }}{% if r.is_sample %} <span class="tag">예제</span>{% endif %}</td>
+        <td>{{ r.runresult }}</td>
+        <td class="num">{{ (r.runtime * 1000) | round | int }} ms</td>
+        <td class="num">{{ r.memory_kb or '-' }} KB</td>
+        <td class="small">
+          {% if r.output_diff %}<div>{{ r.output_diff }}</div>{% endif %}
+          {% if r.output_error %}<pre class="output small">{{ r.output_error[:2000] }}</pre>{% endif %}
+          <div class="muted">{{ r.output_system }}</div>
+        </td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% endif %}
+{% else %}
+  <p class="muted">소스 코드는 제출자와 관리자만 볼 수 있습니다.</p>
+{% endif %}
+{% endblock %}

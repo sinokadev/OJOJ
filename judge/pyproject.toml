@@ -1,0 +1,9 @@
+[project]
+name = "ojoj-judge"
+version = "0.1.0"
+description = "OJOJ judge daemon (DOMjudge judgehost compatible REST client)"
+requires-python = ">=3.11"
+dependencies = []
+
+[tool.uv]
+package = false

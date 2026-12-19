@@ -1,0 +1,14 @@
+{% extends "base.html" %}
+{% block title %}로그인 - {{ site_name }}{% endblock %}
+{% block content %}
+<div class="auth-box">
+  <h1>로그인</h1>
+  <form method="post" action="/login">
+    <input type="hidden" name="next" value="{{ next }}">
+    <label>아이디 <input type="text" name="username" value="{{ username or '' }}" required autofocus></label>
+    <label>비밀번호 <input type="password" name="password" required></label>
+    <button class="btn btn-primary">로그인</button>
+  </form>
+  <p class="muted">계정이 없나요? <a href="/register">회원가입</a></p>
+</div>
+{% endblock %}

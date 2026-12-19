@@ -1,0 +1,46 @@
+{% extends "base.html" %}
+{% block title %}{% if is_new %}새 문제{% else %}{{ p.id }}번 수정{% endif %} - {{ site_name }}{% endblock %}
+{% block content %}
+<div class="page-head">
+  <h1>{% if is_new %}새 문제 등록{% else %}{{ p.id }}번 문제 수정{% endif %}</h1>
+  {% if not is_new %}
+  <div class="actions">
+    <a class="btn" href="/problems/{{ p.id }}">문제 보기</a>
+    <a class="btn" href="/admin/problems/{{ p.id }}/testcases">테스트케이스</a>
+  </div>
+  {% endif %}
+</div>
+
+<form method="post" class="problem-form">
+  {% if is_new %}
+  <label>문제 번호 <span class="muted small">(비워두면 자동: {{ next_id }})</span>
+    <input type="number" name="id" value="{{ p.id }}" min="1" placeholder="{{ next_id }}"></label>
+  {% endif %}
+  <label>제목 <input type="text" name="title" value="{{ p.title }}" required></label>
+  <label>출처 <input type="text" name="source" value="{{ p.source }}"></label>
+  <div class="row">
+    <label>시간 제한 (초) <input type="number" name="time_limit" step="0.1" min="0.1" max="60" value="{{ p.time_limit_ms / 1000 }}"></label>
+    <label>메모리 제한 (MB) <input type="number" name="memory_limit" min="16" max="4096" value="{{ p.memory_limit_mb }}"></label>
+    <label class="check"><input type="checkbox" name="is_public" value="1" {% if p.is_public %}checked{% endif %}> 공개</label>
+  </div>
+  <p class="muted small">본문은 Markdown 으로 작성하며 <code>$...$</code>, <code>$$...$$</code> 로 KaTeX 수식을 쓸 수 있습니다. 예제 입출력은 테스트케이스 화면에서 "예제"로 지정한 케이스가 표시됩니다.</p>
+  <label>문제 <textarea name="description" rows="10">{{ p.description }}</textarea></label>
+  <label>입력 <textarea name="input_spec" rows="5">{{ p.input_spec }}</textarea></label>
+  <label>출력 <textarea name="output_spec" rows="5">{{ p.output_spec }}</textarea></label>
+  <label>힌트 <textarea name="hint" rows="5">{{ p.hint }}</textarea></label>
+  <button class="btn btn-primary">{% if is_new %}등록{% else %}저장{% endif %}</button>
+</form>
+
+{% if not is_new %}
+<h2>재채점 / 삭제</h2>
+<div class="danger-zone">
+  <form method="post" action="/admin/problems/{{ p.id }}/rejudge" class="inline">
+    <button class="btn">이 문제의 모든 제출 재채점</button>
+  </form>
+  <form method="post" action="/admin/problems/{{ p.id }}/delete" class="inline">
+    <input type="text" name="confirm" placeholder="삭제하려면 {{ p.id }} 입력" size="20">
+    <button class="btn btn-danger">문제 삭제</button>
+  </form>
+</div>
+{% endif %}
+{% endblock %}

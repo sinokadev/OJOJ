@@ -1,0 +1,62 @@
+{% extends "base.html" %}
+{% block title %}{{ p.id }}번 테스트케이스 - {{ site_name }}{% endblock %}
+{% block content %}
+<div class="page-head">
+  <h1>{{ p.id }}번 {{ p.title }} · 테스트케이스</h1>
+  <div class="actions">
+    <a class="btn" href="/problems/{{ p.id }}">문제 보기</a>
+    <a class="btn" href="/admin/problems/{{ p.id }}/edit">문제 수정</a>
+  </div>
+</div>
+<p class="muted small">테스트케이스는 순서대로 채점되며, 처음으로 틀린 케이스에서 채점을 멈춥니다. "예제"로 지정한 케이스는 문제 페이지에 예제 입출력으로 표시됩니다.</p>
+
+<table class="table tc-table">
+  <thead><tr><th class="num">순서</th><th>예제</th><th>입력</th><th>출력</th><th class="num">크기</th><th></th></tr></thead>
+  <tbody>
+  {% for t in tcs %}
+    <tr>
+      <td class="num">{{ t.rank }} <span class="muted small">#{{ t.id }}</span></td>
+      <td>
+        <form method="post" action="/admin/testcases/{{ t.id }}/toggle-sample" class="inline">
+          <button class="btn small {% if t.is_sample %}btn-primary{% endif %}">{% if t.is_sample %}예제{% else %}비공개{% endif %}</button>
+        </form>
+      </td>
+      <td><pre class="preview">{{ t.input_preview }}</pre><a class="small" href="/admin/testcases/{{ t.id }}/input">전체 보기</a></td>
+      <td><pre class="preview">{{ t.output_preview }}</pre><a class="small" href="/admin/testcases/{{ t.id }}/output">전체 보기</a></td>
+      <td class="num small">{{ t.input_size }} B<br>{{ t.output_size }} B</td>
+      <td class="actions-cell">
+        <form method="post" action="/admin/testcases/{{ t.id }}/move" class="inline"><input type="hidden" name="direction" value="up"><button class="btn small" title="위로">▲</button></form>
+        <form method="post" action="/admin/testcases/{{ t.id }}/move" class="inline"><input type="hidden" name="direction" value="down"><button class="btn small" title="아래로">▼</button></form>
+        <form method="post" action="/admin/testcases/{{ t.id }}/delete" class="inline" onsubmit="return confirm('테스트케이스 #{{ t.id }} 를 삭제할까요?')"><button class="btn small btn-danger">삭제</button></form>
+      </td>
+    </tr>
+  {% else %}
+    <tr><td colspan="6" class="empty">테스트케이스가 없습니다.</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+
+<div class="two-col">
+  <section>
+    <h2>테스트케이스 추가</h2>
+    <form method="post" action="/admin/problems/{{ p.id }}/testcases" enctype="multipart/form-data" class="tc-form">
+      <label>입력 <textarea name="input_text" rows="6" class="mono"></textarea></label>
+      <label class="small">또는 입력 파일 <input type="file" name="input_file"></label>
+      <label>출력 <textarea name="output_text" rows="6" class="mono"></textarea></label>
+      <label class="small">또는 출력 파일 <input type="file" name="output_file"></label>
+      <label class="check"><input type="checkbox" name="is_sample" value="1"> 예제로 표시</label>
+      <button class="btn btn-primary">추가</button>
+    </form>
+  </section>
+  <section>
+    <h2>ZIP 일괄 업로드</h2>
+    <form method="post" action="/admin/problems/{{ p.id }}/testcases/zip" enctype="multipart/form-data" class="tc-form">
+      <p class="muted small"><code>1.in</code>/<code>1.out</code> (또는 <code>.ans</code>) 처럼 이름이 같은 파일 쌍을 이름순(자연 정렬)으로 추가합니다.</p>
+      <label>ZIP 파일 <input type="file" name="archive" accept=".zip" required></label>
+      <label>앞에서부터 예제로 표시할 개수 <input type="number" name="sample_count" value="0" min="0"></label>
+      <label class="check"><input type="checkbox" name="replace" value="1"> 기존 테스트케이스 모두 삭제 후 교체</label>
+      <button class="btn btn-primary">업로드</button>
+    </form>
+  </section>
+</div>
+{% endblock %}

@@ -1,0 +1,49 @@
+{% extends "base.html" %}
+{% from "_macros.html" import pagination, result_badge %}
+{% block title %}채점 현황 - {{ site_name }}{% endblock %}
+{% block content %}
+<h1>채점 현황</h1>
+<form method="get" action="/status" class="filters">
+  <input type="text" name="problem_id" value="{{ filters.problem_id }}" placeholder="문제 번호" size="8">
+  <input type="text" name="user" value="{{ filters.user }}" placeholder="아이디" size="12">
+  <select name="language">
+    <option value="">모든 언어</option>
+    {% for lid, lang in LANGUAGES.items() %}
+      <option value="{{ lid }}" {% if filters.language == lid %}selected{% endif %}>{{ lang.name }}</option>
+    {% endfor %}
+  </select>
+  <select name="result">
+    <option value="">모든 결과</option>
+    {% for code, r in RESULTS.items() %}
+      <option value="{{ code }}" {% if filters.result == code %}selected{% endif %}>{{ r.label }}</option>
+    {% endfor %}
+  </select>
+  <button>검색</button>
+</form>
+<table class="table status-table" data-status-table>
+  <thead>
+    <tr>
+      <th class="num">제출 번호</th><th>아이디</th><th class="num">문제</th><th>결과</th>
+      <th class="num">메모리</th><th class="num">시간</th><th>언어</th><th class="num">코드 길이</th><th>제출한 시간</th>
+    </tr>
+  </thead>
+  <tbody>
+  {% for s in subs %}
+    <tr data-sid="{{ s.id }}" {% if s.result in ('PD', 'JG') %}data-pending{% endif %}>
+      <td class="num">{% if s.can_view %}<a href="/submissions/{{ s.id }}">{{ s.id }}</a>{% else %}{{ s.id }}{% endif %}</td>
+      <td><a href="/status?user={{ s.username }}">{{ s.username }}</a></td>
+      <td class="num"><a href="/problems/{{ s.problem_id }}" title="{{ s.title }}">{{ s.problem_id }}</a></td>
+      <td class="col-result">{% if s.can_view and s.result == 'CE' %}<a href="/submissions/{{ s.id }}">{{ result_badge(s.result) }}</a>{% else %}{{ result_badge(s.result) }}{% endif %}</td>
+      <td class="num col-memory">{% if s.memory_kb is not none %}{{ s.memory_kb }} <span class="unit">KB</span>{% endif %}</td>
+      <td class="num col-time">{% if s.time_ms is not none %}{{ s.time_ms }} <span class="unit">ms</span>{% endif %}</td>
+      <td>{% if s.can_view %}<a href="/submissions/{{ s.id }}">{{ LANGUAGES[s.language].name }}</a>{% else %}{{ LANGUAGES[s.language].name }}{% endif %}</td>
+      <td class="num">{{ s.code_length }} <span class="unit">B</span></td>
+      <td class="muted">{{ s.submitted_at }}</td>
+    </tr>
+  {% else %}
+    <tr><td colspan="9" class="empty">제출이 없습니다.</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+{{ pagination(pg, "/status", query) }}
+{% endblock %}

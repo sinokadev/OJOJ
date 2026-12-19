@@ -1,0 +1,14 @@
+{% macro pagination(pg, base, query="") -%}
+{% if pg.pages > 1 %}
+<nav class="pagination">
+  {% for i in pg.range %}
+    {% if i == pg.page %}<span class="current">{{ i }}</span>
+    {% else %}<a href="{{ base }}?page={{ i }}{% if query %}&{{ query }}{% endif %}">{{ i }}</a>{% endif %}
+  {% endfor %}
+</nav>
+{% endif %}
+{%- endmacro %}
+
+{% macro result_badge(code) -%}
+<span class="result result-{{ RESULTS[code].cls }}">{{ RESULTS[code].label }}</span>
+{%- endmacro %}

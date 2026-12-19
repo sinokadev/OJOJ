@@ -1,0 +1,24 @@
+{% extends "base.html" %}
+{% block title %}제출 - {{ p.id }}번 - {{ site_name }}{% endblock %}
+{% block content %}
+<h1>제출 · <a href="/problems/{{ p.id }}">{{ p.id }}번 {{ p.title }}</a></h1>
+<form method="post" action="/problems/{{ p.id }}/submit" class="submit-form">
+  <div class="row">
+    <label for="language">언어</label>
+    <select name="language" id="language">
+      {% for lid, lang in LANGUAGES.items() %}
+        <option value="{{ lid }}" data-hljs="{{ lang.hljs }}" {% if lid == language %}selected{% endif %}>{{ lang.name }}</option>
+      {% endfor %}
+    </select>
+    <span class="muted small">시간 제한: C++17 {{ p.time_limit_ms | tl }}, Python 3 {{ ((p.time_limit_ms * 3 + 2000)) | tl }} · 메모리 {{ p.memory_limit_mb }} MB</span>
+  </div>
+  <div class="editor" data-editor>
+    <pre class="editor-hl" aria-hidden="true"><code></code></pre>
+    <textarea name="source" class="editor-input" spellcheck="false" autocomplete="off" autocapitalize="off"
+              placeholder="여기에 소스 코드를 붙여넣으세요." required>{{ source }}</textarea>
+  </div>
+  <div class="row">
+    <button class="btn btn-primary" type="submit">제출</button>
+  </div>
+</form>
+{% endblock %}

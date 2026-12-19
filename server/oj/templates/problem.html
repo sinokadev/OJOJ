@@ -1,0 +1,61 @@
+{% extends "base.html" %}
+{% block title %}{{ p.id }}번: {{ p.title }} - {{ site_name }}{% endblock %}
+{% block content %}
+<div class="problem-head">
+  <h1>{{ p.id }}번 · {{ p.title }} {% if not p.is_public %}<span class="tag">비공개</span>{% endif %}</h1>
+  <div class="actions">
+    <a class="btn btn-primary" href="/problems/{{ p.id }}/submit">제출</a>
+    <a class="btn" href="/status?problem_id={{ p.id }}">채점 현황</a>
+    {% if user and user.is_admin %}
+      <a class="btn" href="/admin/problems/{{ p.id }}/edit">수정</a>
+      <a class="btn" href="/admin/problems/{{ p.id }}/testcases">테스트케이스</a>
+    {% endif %}
+  </div>
+</div>
+
+<table class="table info">
+  <thead><tr><th>시간 제한</th><th>메모리 제한</th><th>제출</th><th>정답</th><th>맞힌 사람</th><th>정답 비율</th></tr></thead>
+  <tbody><tr>
+    <td>{{ p.time_limit_ms | tl }}</td>
+    <td>{{ p.memory_limit_mb }} MB</td>
+    <td>{{ stats.submit_count }}</td>
+    <td>{{ stats.ac_count }}</td>
+    <td>{{ stats.solved_users }}</td>
+    <td>{{ stats.ratio }}</td>
+  </tr></tbody>
+</table>
+
+<section class="statement math">
+  <h2>문제</h2>
+  <div class="md">{{ html.description | safe }}</div>
+
+  <h2>입력</h2>
+  <div class="md">{{ html.input_spec | safe }}</div>
+
+  <h2>출력</h2>
+  <div class="md">{{ html.output_spec | safe }}</div>
+
+  {% for s in samples %}
+  <div class="samples">
+    <div class="sample">
+      <h3>예제 입력 {{ loop.index }} <button type="button" class="copy" data-target="sample-in-{{ loop.index }}">복사</button></h3>
+      <pre class="sample-data" id="sample-in-{{ loop.index }}">{{ s.input }}</pre>
+    </div>
+    <div class="sample">
+      <h3>예제 출력 {{ loop.index }} <button type="button" class="copy" data-target="sample-out-{{ loop.index }}">복사</button></h3>
+      <pre class="sample-data" id="sample-out-{{ loop.index }}">{{ s.output }}</pre>
+    </div>
+  </div>
+  {% endfor %}
+
+  {% if html.hint %}
+  <h2>힌트</h2>
+  <div class="md">{{ html.hint | safe }}</div>
+  {% endif %}
+
+  {% if p.source %}
+  <h2>출처</h2>
+  <p>{{ p.source }}</p>
+  {% endif %}
+</section>
+{% endblock %}
