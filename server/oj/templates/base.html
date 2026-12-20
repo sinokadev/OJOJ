@@ -7,12 +7,13 @@
   <title>{% block title %}{{ site_name }}{% endblock %}</title>
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css">
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/highlightjs/cdn-release@11.10.0/build/styles/github.min.css">
-  <link rel="stylesheet" href="/static/style.css">
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/github-markdown-css@5.8.1/github-markdown-light.min.css">
+  <link rel="stylesheet" href="/static/style.css?v={{ static_version }}">
   <style>:root { --primary: {{ site.accent_color }}; --primary-hover: {{ site.accent_color }}; } .topbar { background: {{ site.header_bg }}; }</style>
   <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
   <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js"></script>
   <script defer src="https://cdn.jsdelivr.net/gh/highlightjs/cdn-release@11.10.0/build/highlight.min.js"></script>
-  <script defer src="/static/app.js"></script>
+  <script defer src="/static/app.js?v={{ static_version }}"></script>
 </head>
 <body>
 <header class="topbar">

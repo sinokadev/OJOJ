@@ -130,6 +130,7 @@ a:hover { text-decoration: underline; }
 
 main.container {
   flex: 1;
+  min-width: 0;
   padding-top: var(--sp-6);
   padding-bottom: var(--sp-7);
 }
@@ -471,12 +472,52 @@ textarea:focus {
 .result-ce { color: var(--ce); }
 .result-ie { color: var(--ie); }
 
-/* Problem statement */
-.statement { font-size: 15px; }
+/* Problem statement (GitHub Markdown UI + built-in fallback) */
+.statement {
+  font-size: 15px;
+  min-width: 0;
+  max-width: 100%;
+}
+.statement .md.markdown-body {
+  font-family: var(--font-sans);
+  font-size: 15px;
+  line-height: 1.65;
+  color: var(--text);
+  background: transparent;
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: break-word;
+  word-wrap: break-word;
+}
+.statement .md.markdown-body > :first-child { margin-top: 0; }
+.statement .md.markdown-body > :last-child { margin-bottom: 0; }
+.statement .md.markdown-body a { color: var(--primary); }
 .statement .md p { margin: 0 0 var(--sp-3); }
 .statement .md ul,
 .statement .md ol { margin: 0 0 var(--sp-4); padding-left: var(--sp-5); }
 .statement .md li { margin-bottom: var(--sp-1); }
+.statement .md blockquote {
+  margin: 0 0 var(--sp-4);
+  padding: var(--sp-2) var(--sp-4);
+  color: var(--muted);
+  border-left: 0.25em solid var(--border);
+  background: var(--surface);
+  border-radius: 0 var(--radius-md) var(--radius-md) 0;
+}
+.statement .md blockquote > :first-child { margin-top: 0; }
+.statement .md blockquote > :last-child { margin-bottom: 0; }
+.statement .md blockquote blockquote {
+  margin-top: var(--sp-2);
+  margin-bottom: var(--sp-2);
+  background: var(--bg);
+}
+.statement .md hr {
+  height: 0.2em;
+  padding: 0;
+  margin: var(--sp-5) 0;
+  background-color: var(--border-subtle);
+  border: 0;
+}
 .statement .md pre {
   background: var(--surface);
   border: 1px solid var(--border);
@@ -484,6 +525,7 @@ textarea:focus {
   padding: var(--sp-4);
   margin: 0 0 var(--sp-4);
   overflow-x: auto;
+  max-width: 100%;
   font-family: var(--mono);
   font-size: 13px;
 }
@@ -495,11 +537,31 @@ textarea:focus {
   border-radius: var(--radius-sm);
 }
 .statement .md pre code { background: none; padding: 0; }
-.statement .md table {
+.statement .md kbd {
+  display: inline-block;
+  padding: 2px 6px;
+  font: 12px var(--mono);
+  line-height: 1.2;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-bottom-color: #b8c1cc;
+  border-radius: var(--radius-sm);
+  box-shadow: inset 0 -1px 0 #b8c1cc;
+}
+.statement .md .table-wrap {
   width: 100%;
-  border-collapse: collapse;
+  max-width: 100%;
+  overflow-x: auto;
   margin: var(--sp-4) 0;
+}
+.statement .md table {
+  width: max-content;
+  min-width: 100%;
+  border-collapse: collapse;
+  margin: 0;
   font-size: 14px;
+  display: table;
 }
 .statement .md th,
 .statement .md td {
@@ -508,15 +570,64 @@ textarea:focus {
   text-align: left;
 }
 .statement .md thead th { background: var(--surface); font-weight: 600; }
-.statement .md img {
-  max-width: 100%;
-  max-height: 520px;
+.statement .md img,
+.markdown-body img {
+  max-width: 100% !important;
+  max-height: 540px;
   width: auto;
   height: auto;
   display: block;
   margin: var(--sp-4) auto;
   border-radius: var(--radius-md);
+  box-sizing: border-box;
+  background-color: transparent;
 }
+.statement .md .katex-display {
+  max-width: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding: var(--sp-1) 0;
+}
+.statement .md details {
+  margin: 0 0 var(--sp-4);
+  padding: var(--sp-2) var(--sp-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+}
+.statement .md summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+.statement .md li.task-list-item { list-style-type: none; margin-left: -1.2em; }
+.statement .md .task-box { margin-right: 4px; color: var(--muted); }
+.statement .md .task-box-checked { color: var(--ac); }
+
+/* GitHub-style Alerts (> [!NOTE], > [!TIP], > [!IMPORTANT], > [!WARNING], > [!CAUTION]) */
+.statement .md .markdown-alert {
+  padding: var(--sp-2) var(--sp-4);
+  margin: 0 0 var(--sp-4);
+  border-left: 0.25em solid var(--border);
+  border-radius: 0 var(--radius-md) var(--radius-md) 0;
+  background: var(--surface);
+}
+.statement .md .markdown-alert > :last-child { margin-bottom: 0; }
+.statement .md .markdown-alert-title {
+  font-weight: 600;
+  margin: 0 0 var(--sp-1);
+  display: flex;
+  align-items: center;
+}
+.statement .md .markdown-alert-note { border-left-color: #0969da; background: #ddf4ff44; }
+.statement .md .markdown-alert-note .markdown-alert-title { color: #0969da; }
+.statement .md .markdown-alert-tip { border-left-color: #1a7f37; background: #dafbe144; }
+.statement .md .markdown-alert-tip .markdown-alert-title { color: #1a7f37; }
+.statement .md .markdown-alert-important { border-left-color: #8250df; background: #fbefff66; }
+.statement .md .markdown-alert-important .markdown-alert-title { color: #8250df; }
+.statement .md .markdown-alert-warning { border-left-color: #9a6700; background: #fff8c566; }
+.statement .md .markdown-alert-warning .markdown-alert-title { color: #9a6700; }
+.statement .md .markdown-alert-caution { border-left-color: #cf222e; background: #ffebe966; }
+.statement .md .markdown-alert-caution .markdown-alert-title { color: #cf222e; }
 
 .samples {
   display: grid;

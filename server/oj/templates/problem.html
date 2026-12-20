@@ -33,13 +33,13 @@
 
 <section class="statement math">
   <h2>문제</h2>
-  <div class="md">{{ html.description | safe }}</div>
+  <div class="md markdown-body">{{ html.description | safe }}</div>
 
   <h2>입력</h2>
-  <div class="md">{{ html.input_spec | safe }}</div>
+  <div class="md markdown-body">{{ html.input_spec | safe }}</div>
 
   <h2>출력</h2>
-  <div class="md">{{ html.output_spec | safe }}</div>
+  <div class="md markdown-body">{{ html.output_spec | safe }}</div>
 
   {% for s in samples %}
   <div class="samples">
@@ -56,7 +56,7 @@
 
   {% if html.hint %}
   <h2>힌트</h2>
-  <div class="md">{{ html.hint | safe }}</div>
+  <div class="md markdown-body">{{ html.hint | safe }}</div>
   {% endif %}
 
   {% if p.source %}

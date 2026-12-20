@@ -11,9 +11,22 @@ from fastapi.templating import Jinja2Templates
 from . import config
 from .security import current_user, get_csrf_token, pop_flashes
 
+_STATIC_DIR = Path(__file__).parent / "static"
+
+
+def _static_version() -> str:
+    mtimes = [
+        int(p.stat().st_mtime)
+        for name in ("style.css", "app.js")
+        if (p := _STATIC_DIR / name).is_file()
+    ]
+    return str(max(mtimes)) if mtimes else "1"
+
+
 templates = Jinja2Templates(directory=str(Path(__file__).parent / "templates"))
 templates.env.globals.update(
     site_name=config.SITE_NAME,
+    static_version=_static_version(),
     LANGUAGES=config.LANGUAGES,
     RESULTS=config.RESULTS,
     PROBLEM_CATEGORIES=config.PROBLEM_CATEGORIES,

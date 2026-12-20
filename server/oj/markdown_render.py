@@ -19,10 +19,11 @@ CODE_RE = re.compile(r"(```.*?```|`[^`\n]+`)", re.DOTALL)
 ALLOWED_TAGS = frozenset({
     "p", "br", "hr",
     "h1", "h2", "h3", "h4", "h5", "h6",
-    "strong", "b", "em", "i", "u", "s", "del", "sup", "sub",
+    "strong", "b", "em", "i", "u", "s", "del", "sup", "sub", "mark", "kbd",
     "code", "pre", "blockquote",
     "ul", "ol", "li",
     "table", "thead", "tbody", "tr", "th", "td",
+    "details", "summary", "figure", "figcaption",
     "a", "img", "span", "div",
 })
 VOID_TAGS = frozenset({"br", "hr", "img"})
@@ -31,8 +32,40 @@ DROP_CONTENT_TAGS = frozenset({
     "form", "input", "textarea", "button", "select", "option", "meta", "link",
 })
 LANG_CLASS_RE = re.compile(r"^language-[A-Za-z0-9_+-]{1,32}$")
+SAFE_BLOCK_CLASSES = frozenset({
+    "table-wrap",
+    "markdown-alert",
+    "markdown-alert-note",
+    "markdown-alert-tip",
+    "markdown-alert-important",
+    "markdown-alert-warning",
+    "markdown-alert-caution",
+    "markdown-alert-title",
+    "task-list-item",
+    "task-box",
+    "task-box-checked",
+})
 SAFE_LINK_SCHEMES = frozenset({"", "http", "https", "mailto"})
 SAFE_IMG_SCHEMES = frozenset({"", "http", "https"})
+
+STRIKE_RE = re.compile(r"(?<!~)~~(?!\s)(.+?)(?<!\s)~~(?!~)")
+GH_ALERT_RE = re.compile(
+    r"<blockquote>((?:(?!<blockquote>|</blockquote>).)*?)</blockquote>",
+    re.DOTALL,
+)
+GH_ALERT_HEAD_RE = re.compile(
+    r"<p>\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\](?:\s*<br\s*/?>\s*|\s*</p>\s*)",
+    re.IGNORECASE,
+)
+GH_ALERT_TITLES = {
+    "note": "Note",
+    "tip": "Tip",
+    "important": "Important",
+    "warning": "Warning",
+    "caution": "Caution",
+}
+TASK_ITEM_RE = re.compile(r"<li>(\s*(?:<p>)?)\[([ xX])\]\s+")
+TABLE_WRAP_RE = re.compile(r"(<table>.*?</table>)", re.DOTALL)
 
 
 def _is_safe_url(url: str, allowed_schemes: frozenset[str]) -> bool:
@@ -84,6 +117,12 @@ class _HTMLSanitizer(HTMLParser):
                 safe_classes = [c for c in v.split() if LANG_CLASS_RE.match(c)]
                 if safe_classes:
                     clean_attrs.append(f'class="{" ".join(safe_classes)}"')
+            elif t in ("div", "p", "span", "li") and attr == "class":
+                safe_classes = [c for c in v.split() if c in SAFE_BLOCK_CLASSES]
+                if safe_classes:
+                    clean_attrs.append(f'class="{" ".join(safe_classes)}"')
+            elif t == "details" and attr == "open":
+                clean_attrs.append("open")
             elif t in ("th", "td") and attr == "align":
                 if v.lower() in ("left", "center", "right"):
                     clean_attrs.append(f'align="{v.lower()}"')
@@ -137,6 +176,41 @@ def sanitize_html(raw_html: str) -> str:
     return parser.get_html()
 
 
+def _transform_github_alerts(html_text: str) -> str:
+    def _repl(m: re.Match) -> str:
+        inner = m.group(1).strip()
+        heads = list(GH_ALERT_HEAD_RE.finditer(inner))
+        if not heads or heads[0].start() != 0:
+            return m.group(0)
+        blocks: list[str] = []
+        for idx, hm in enumerate(heads):
+            kind = hm.group(1).lower()
+            title = GH_ALERT_TITLES.get(kind, kind.capitalize())
+            end = heads[idx + 1].start() if idx + 1 < len(heads) else len(inner)
+            body = inner[hm.end() : end].strip()
+            if body and not body.startswith(("<p>", "<ul>", "<ol>", "<pre>", "<blockquote>", "<div", "<table", "<h")):
+                body = f"<p>{body}"
+            blocks.append(
+                f'<div class="markdown-alert markdown-alert-{kind}">'
+                f'<p class="markdown-alert-title">{title}</p>'
+                f"{body}</div>"
+            )
+        return "\n".join(blocks)
+
+    return GH_ALERT_RE.sub(_repl, html_text)
+
+
+def _transform_task_lists(html_text: str) -> str:
+    def _repl(m: re.Match) -> str:
+        lead = m.group(1)
+        checked = m.group(2).lower() == "x"
+        cls = "task-box task-box-checked" if checked else "task-box"
+        glyph = "&#9745;" if checked else "&#9744;"
+        return f'<li class="task-list-item">{lead}<span class="{cls}">{glyph}</span> '
+
+    return TASK_ITEM_RE.sub(_repl, html_text)
+
+
 def render_markdown(text: str) -> str:
     if not text:
         return ""
@@ -146,12 +220,17 @@ def render_markdown(text: str) -> str:
         stash.append(html.escape(m.group(0)))
         return f"OJMATHPH{len(stash) - 1}X"
 
-    # Do not treat '$' inside code blocks/spans as math.
+    # Do not treat '$' or '~~' inside code blocks/spans as math or strikethrough.
     parts = CODE_RE.split(text)
     for i in range(0, len(parts), 2):
-        parts[i] = MATH_RE.sub(protect_math, parts[i])
+        seg = MATH_RE.sub(protect_math, parts[i])
+        seg = STRIKE_RE.sub(r"<del>\1</del>", seg)
+        parts[i] = seg
     protected = "".join(parts)
 
     raw_html = md.markdown(protected, extensions=["fenced_code", "tables", "sane_lists", "nl2br"])
     safe_html = sanitize_html(raw_html)
+    safe_html = _transform_github_alerts(safe_html)
+    safe_html = _transform_task_lists(safe_html)
+    safe_html = TABLE_WRAP_RE.sub(r'<div class="table-wrap">\1</div>', safe_html)
     return re.sub(r"OJMATHPH(\d+)X", lambda m: stash[int(m.group(1))], safe_html)
