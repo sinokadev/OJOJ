@@ -1,0 +1,74 @@
+{% extends "base.html" %}
+{% from "_macros.html" import problem_link with context %}
+{% block title %}{{ post.title }} - {{ board_info.label }} - {{ site_name }}{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div>
+    <div class="small muted" style="margin-bottom:4px">
+      <a href="/board">{{ board_info.label }}</a>
+    </div>
+    <h1>
+      {% if post.is_pinned %}<span class="tag tag-pin" style="margin-left:0; margin-right:6px">고정</span>{% endif %}
+      {{ post.title }}
+    </h1>
+  </div>
+  <div class="actions">
+    <a class="btn" href="/board">목록</a>
+    {% if can_pin %}
+      <form method="post" action="/board/{{ post.id }}/pin" class="inline">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <button type="submit" class="btn">{{ "고정 해제" if post.is_pinned else "상단 고정" }}</button>
+      </form>
+    {% endif %}
+    {% if can_edit %}
+      <a class="btn" href="/board/{{ post.id }}/edit">수정</a>
+      <form method="post" action="/board/{{ post.id }}/delete" class="inline" data-confirm="이 게시글을 삭제할까요?">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <button type="submit" class="btn btn-danger">삭제</button>
+      </form>
+    {% endif %}
+  </div>
+</div>
+
+<div class="post-meta">
+  <span>작성자: <a href="/users/{{ post.username }}"><b>{{ post.username }}</b></a></span>
+  <span class="muted">·</span>
+  <span class="muted">작성일: {{ post.created_at }}</span>
+  {% if post.updated_at and post.updated_at != post.created_at %}
+    <span class="muted">· 수정일: {{ post.updated_at }}</span>
+  {% endif %}
+  <span class="muted">·</span>
+  <span class="board-like-count {% if post.like_count > 0 %}has-likes{% endif %}">♥ {{ post.like_count }}</span>
+</div>
+
+{% if post.problem_id %}
+<div class="board-problem-bar">
+  <span class="muted small">관련 문제</span>
+  {{ problem_link(post.problem_id, post.problem_id ~ '번 · ' ~ (post.problem_title or ''), extra_class="board-problem-link") }}
+  <a class="btn small" href="/board?problem_id={{ post.problem_id }}" style="margin-left:auto">이 문제의 글 모아보기</a>
+</div>
+{% endif %}
+
+<article class="post-card">
+  <div class="post-body">{{ post.content }}</div>
+</article>
+
+<div class="post-like-bar">
+  {% if user %}
+    <form method="post" action="/board/{{ post.id }}/like" class="inline">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <button type="submit" class="btn like-btn {% if post.liked %}liked{% endif %}">
+        <span>{{ "♥" if post.liked else "♡" }}</span>
+        <span>좋아요</span>
+        <strong>{{ post.like_count }}</strong>
+      </button>
+    </form>
+  {% else %}
+    <a class="btn like-btn" href="/login?next=/board/{{ post.id }}">
+      <span>♡</span>
+      <span>좋아요</span>
+      <strong>{{ post.like_count }}</strong>
+    </a>
+  {% endif %}
+</div>
+{% endblock %}

@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import io
 import os
-import sqlite3
 import tempfile
 import unittest
 import zipfile
@@ -13,8 +12,10 @@ from pathlib import Path
 from unittest import mock
 
 from fastapi import HTTPException, Request
+from sqlalchemy import func, select
 
 from oj import config, db, main as oj_main, markdown_render, problem_package, ratelimit, security
+from oj.models import Base, Problem, Submission, User
 from oj.routes import judgehost_api as jh_routes
 from oj.routes import web as web_routes
 
@@ -98,13 +99,12 @@ class CsrfAndSessionSecurityTests(unittest.TestCase):
         config.DATA_DIR = self.tmp
         config.DB_PATH = self.tmp / "sec.sqlite3"
         config.SECRET_KEY_FILE = self.tmp / "secret_key"
-        self.conn = sqlite3.connect(config.DB_PATH, isolation_level=None, check_same_thread=False)
-        self.conn.row_factory = sqlite3.Row
-        self.conn.execute("PRAGMA foreign_keys = ON")
-        self.conn.executescript(db.SCHEMA)
+        Base.metadata.create_all(bind=db.get_engine())
+        self.conn = db.open_session()
 
     def tearDown(self) -> None:
         self.conn.close()
+        db.reset_engine()
         config.DATA_DIR, config.DB_PATH, config.SECRET_KEY_FILE = self._orig_data
         self._tmpdir.cleanup()
 
@@ -141,11 +141,11 @@ class CsrfAndSessionSecurityTests(unittest.TestCase):
 
     def test_session_invalidated_on_password_change(self) -> None:
         h1 = security.hash_password("OldPassword123!")
-        cur = self.conn.execute(
-            "INSERT INTO users (username, password_hash, is_admin, created_at) VALUES (?, ?, 0, ?)",
-            ("alice", h1, db.now()),
-        )
-        uid = cur.lastrowid
+        with db.transaction(self.conn):
+            u = User(username="alice", password_hash=h1, is_admin=0, created_at=db.now())
+            self.conn.add(u)
+            self.conn.flush()
+            uid = u.id
         session: dict = {}
         req = _make_request(session=session)
         security.login_session(req, uid, h1)
@@ -157,19 +157,23 @@ class CsrfAndSessionSecurityTests(unittest.TestCase):
 
         # Rotate password in DB -> old session cookie must become invalid immediately
         h2 = security.hash_password("NewPassword456!")
-        self.conn.execute("UPDATE users SET password_hash = ? WHERE id = ?", (h2, uid))
+        with db.transaction(self.conn):
+            u_obj = self.conn.get(User, uid)
+            assert u_obj is not None
+            u_obj.password_hash = h2
         self.assertIsNone(security.current_user(req, self.conn))
         self.assertNotIn("uid", session)
 
 
 class MarkdownAndPackageSecurityTests(unittest.TestCase):
-    def test_void_drop_tags_do_not_truncate_document(self) -> None:
-        html = markdown_render.render_markdown('before <input type="text"> <meta name="x"> <link href="a"> after')
+    def test_void_tags_do_not_truncate_document(self) -> None:
+        html = markdown_render.render_markdown('before <input type="text"> <hr> <br> after <script>bad()</script> end')
         self.assertIn("before", html)
         self.assertIn("after", html)
-        self.assertNotIn("<input", html)
-        self.assertNotIn("<meta", html)
-        self.assertNotIn("<link", html)
+        self.assertIn("end", html)
+        self.assertIn('<input type="text">', html)
+        self.assertNotIn("<script", html)
+        self.assertNotIn("bad()", html)
 
     def test_protocol_relative_urls_blocked(self) -> None:
         html = markdown_render.render_markdown('<a href="//evil.example/phish">link</a><img src="//evil.example/t.png">')
@@ -236,13 +240,12 @@ class InternalApiAndPrivacyTests(unittest.TestCase):
         config.DATA_DIR = self.tmp
         config.DB_PATH = self.tmp / "priv.sqlite3"
         config.SECRET_KEY_FILE = self.tmp / "secret_key"
-        self.conn = sqlite3.connect(config.DB_PATH, isolation_level=None, check_same_thread=False)
-        self.conn.row_factory = sqlite3.Row
-        self.conn.execute("PRAGMA foreign_keys = ON")
-        self.conn.executescript(db.SCHEMA)
+        Base.metadata.create_all(bind=db.get_engine())
+        self.conn = db.open_session()
 
     def tearDown(self) -> None:
         self.conn.close()
+        db.reset_engine()
         config.DATA_DIR, config.DB_PATH, config.SECRET_KEY_FILE = self._orig_data
         self._tmpdir.cleanup()
 
@@ -263,23 +266,24 @@ class InternalApiAndPrivacyTests(unittest.TestCase):
 
     def test_private_problem_stats_hidden_from_non_admin_profile(self) -> None:
         ts = db.now()
-        self.conn.execute(
-            "INSERT INTO users (id, username, password_hash, is_admin, email, created_at) VALUES (1, 'admin', 'h', 1, 'a@example.com', ?)",
-            (ts,),
-        )
-        self.conn.execute(
-            "INSERT INTO problems (id, title, is_public, created_at, updated_at) VALUES (1000, 'Public', 1, ?, ?)",
-            (ts, ts),
-        )
-        self.conn.execute(
-            "INSERT INTO problems (id, title, is_public, created_at, updated_at) VALUES (1001, 'Secret', 0, ?, ?)",
-            (ts, ts),
-        )
-        self.conn.execute(
-            "INSERT INTO submissions (problem_id, user_id, language, source, code_length, result, submitted_at)"
-            " VALUES (1001, 1, 'python3', 'print(1)', 8, 'AC', ?)",
-            (ts,),
-        )
+        with db.transaction(self.conn):
+            self.conn.add_all([
+                User(id=1, username="admin", password_hash="h", is_admin=1, email="a@example.com", created_at=ts),
+                Problem(id=1000, title="Public", is_public=1, created_at=ts, updated_at=ts),
+                Problem(id=1001, title="Secret", is_public=0, created_at=ts, updated_at=ts),
+            ])
+            self.conn.flush()
+            self.conn.add(
+                Submission(
+                    problem_id=1001,
+                    user_id=1,
+                    language="python3",
+                    source="print(1)",
+                    code_length=8,
+                    result="AC",
+                    submitted_at=ts,
+                )
+            )
         anon_req = _make_request(path="/users/admin", session={})
         resp = web_routes.user_profile(anon_req, "admin", conn=self.conn)
         body = resp.body.decode("utf-8")
@@ -306,16 +310,14 @@ class InternalApiAndPrivacyTests(unittest.TestCase):
     def test_problem_preparing_blocks_submit_and_updates_ui(self) -> None:
         ts = db.now()
         pw_hash = security.hash_password("TestPass123!")
-        cur = self.conn.execute(
-            "INSERT INTO users (username, password_hash, is_admin, created_at) VALUES ('tester', ?, 1, ?)",
-            (pw_hash, ts),
-        )
-        uid = cur.lastrowid
-        self.conn.execute(
-            "INSERT INTO problems (id, title, is_public, is_preparing, created_at, updated_at)"
-            " VALUES (1050, 'Prep Problem', 1, 1, ?, ?)",
-            (ts, ts),
-        )
+        with db.transaction(self.conn):
+            u = User(username="tester", password_hash=pw_hash, is_admin=1, created_at=ts)
+            self.conn.add(u)
+            self.conn.add(
+                Problem(id=1050, title="Prep Problem", is_public=1, is_preparing=1, created_at=ts, updated_at=ts)
+            )
+            self.conn.flush()
+            uid = u.id
         session: dict = {}
         req = _make_request(path="/problems/1050", session=session)
         security.login_session(req, uid, pw_hash)
@@ -337,13 +339,20 @@ class InternalApiAndPrivacyTests(unittest.TestCase):
         with self.assertRaises(HTTPException) as ctx_post:
             web_routes.submit(req, 1050, language="python3", source="print(1)", conn=self.conn)
         self.assertEqual(ctx_post.exception.status_code, 403)
-        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM submissions WHERE problem_id = 1050").fetchone()[0], 0)
+        self.assertEqual(
+            self.conn.scalar(select(func.count(Submission.id)).where(Submission.problem_id == 1050)), 0
+        )
 
         # Once is_preparing is turned off, submission works normally
-        self.conn.execute("UPDATE problems SET is_preparing = 0 WHERE id = 1050")
+        with db.transaction(self.conn):
+            prob = self.conn.get(Problem, 1050)
+            assert prob is not None
+            prob.is_preparing = 0
         resp = web_routes.submit(req, 1050, language="python3", source="print(1)", conn=self.conn)
         self.assertEqual(resp.status_code, 303)
-        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM submissions WHERE problem_id = 1050").fetchone()[0], 1)
+        self.assertEqual(
+            self.conn.scalar(select(func.count(Submission.id)).where(Submission.problem_id == 1050)), 1
+        )
 
 
 if __name__ == "__main__":

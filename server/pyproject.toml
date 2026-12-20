@@ -11,6 +11,7 @@ dependencies = [
     "markdown>=3.5",
     "itsdangerous>=2.1",
     "bcrypt>=4.0",
+    "sqlalchemy>=2.0",
 ]
 
 [tool.uv]

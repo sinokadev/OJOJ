@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import io
 import json
-import sqlite3
 import tempfile
 import unittest
 import zipfile
@@ -13,8 +12,10 @@ from pathlib import Path
 from unittest import mock
 
 from fastapi import Request
+from sqlalchemy import func, select
 
 from oj import assets, config, db, executables, judging, markdown_render, migrations, problem_package, security, testcases
+from oj.models import Base, Problem, Submission, User
 from oj.routes import admin as admin_routes
 from oj.routes import judgehost_api as jh_routes
 from oj.routes import web as web_routes
@@ -74,13 +75,12 @@ class _TempDBTestCase(unittest.TestCase):
         config.CONFIG_FILE = self.tmp / "config.toml"
         config.ensure_data_dir()
 
-        self.conn = sqlite3.connect(config.DB_PATH, isolation_level=None, check_same_thread=False)
-        self.conn.row_factory = sqlite3.Row
-        self.conn.execute("PRAGMA foreign_keys = ON")
-        self.conn.executescript(db.SCHEMA)
+        Base.metadata.create_all(bind=db.get_engine())
+        self.conn = db.open_session()
 
     def tearDown(self) -> None:
         self.conn.close()
+        db.reset_engine()
         config.DATA_DIR = self._orig_data_dir
         config.DB_PATH = self._orig_db_path
         config.TESTCASE_DIR = self._orig_tc_dir
@@ -115,20 +115,19 @@ class SinglePackageBackwardCompatTests(_TempDBTestCase):
         self.assertEqual(res["sample_count"], 1)
         self.assertEqual(res["secret_count"], 1)
 
-        row = self.conn.execute("SELECT * FROM problems WHERE id = ?", (res["problem_id"],)).fetchone()
+        row = self.conn.get(Problem, res["problem_id"])
         self.assertIsNotNone(row)
-        self.assertEqual(row["source"], "Sample Contest 2025")
+        assert row is not None
+        self.assertEqual(row.source, "Sample Contest 2025")
 
     def test_next_problem_id_picks_smallest_unused_gap(self) -> None:
         base = config.FIRST_PROBLEM_ID
         self.assertEqual(db.next_problem_id(self.conn), base)
 
         ts = db.now()
-        for pid in (500, base, base + 2, 9999):
-            self.conn.execute(
-                "INSERT INTO problems (id, title, created_at, updated_at) VALUES (?, ?, ?, ?)",
-                (pid, f"P{pid}", ts, ts),
-            )
+        with db.transaction(self.conn):
+            for pid in (500, base, base + 2, 9999):
+                self.conn.add(Problem(id=pid, title=f"P{pid}", created_at=ts, updated_at=ts))
         # Must pick base + 1 (not 10000)
         self.assertEqual(db.next_problem_id(self.conn), base + 1)
 
@@ -143,7 +142,10 @@ class SinglePackageBackwardCompatTests(_TempDBTestCase):
         self.assertEqual([p["problem_id"] for p in res["imported"]], [base + 1, base + 3, base + 4])
 
         # Deleting base frees it up as the next smallest ID
-        self.conn.execute("DELETE FROM problems WHERE id = ?", (base,))
+        with db.transaction(self.conn):
+            p_base = self.conn.get(Problem, base)
+            assert p_base is not None
+            self.conn.delete(p_base)
         self.assertEqual(db.next_problem_id(self.conn), base)
 
     def test_single_problem_with_wrapper_and_attachment_zip_is_not_contest(self) -> None:
@@ -542,8 +544,8 @@ class PartialFailureAndRollbackTests(_TempDBTestCase):
         seen_e_pids: list[int] = []
 
         def flaky_add_tc(conn, pid, inp, out, is_sample=False, rank=None):
-            row = conn.execute("SELECT title FROM problems WHERE id = ?", (pid,)).fetchone()
-            if row and row["title"] == "Good E":
+            row = conn.get(Problem, pid)
+            if row and row.title == "Good E":
                 seen_e_pids.append(pid)
                 if not is_sample:
                     # First sample testcase was already written to disk; now fail on secret testcase!
@@ -567,19 +569,19 @@ class PartialFailureAndRollbackTests(_TempDBTestCase):
         # Verify Good E was rolled back in DB AND its testcase directory on disk was cleaned up
         self.assertTrue(seen_e_pids)
         failed_e_pid = seen_e_pids[0]
-        self.assertIsNone(self.conn.execute("SELECT 1 FROM problems WHERE id = ?", (failed_e_pid,)).fetchone())
+        self.assertIsNone(self.conn.get(Problem, failed_e_pid))
         self.assertFalse((config.TESTCASE_DIR / str(failed_e_pid)).exists())
 
         # Verify Good A and SPJ C remain committed in DB, on disk, and in judgehost executable store
-        rows = self.conn.execute("SELECT id, title, source, is_special_judge FROM problems ORDER BY id").fetchall()
+        rows = list(self.conn.scalars(select(Problem).order_by(Problem.id)))
         self.assertEqual(len(rows), 2)
-        self.assertEqual(rows[0]["title"], "Good A")
-        self.assertEqual(rows[0]["source"], "NWERC 2025 (A)")
-        self.assertTrue((config.TESTCASE_DIR / str(rows[0]["id"])).exists())
+        self.assertEqual(rows[0].title, "Good A")
+        self.assertEqual(rows[0].source, "NWERC 2025 (A)")
+        self.assertTrue((config.TESTCASE_DIR / str(rows[0].id)).exists())
 
-        self.assertEqual(rows[1]["title"], "SPJ C")
-        self.assertEqual(rows[1]["is_special_judge"], 1)
-        spj_cid = executables.problem_compare_id(rows[1]["id"])
+        self.assertEqual(rows[1].title, "SPJ C")
+        self.assertEqual(rows[1].is_special_judge, 1)
+        spj_cid = executables.problem_compare_id(rows[1].id)
         self.assertIsNotNone(executables.get_files(spj_cid, conn=self.conn))
         self.assertIsNotNone(executables.get_immutable_hash(spj_cid, conn=self.conn))
 
@@ -587,7 +589,7 @@ class PartialFailureAndRollbackTests(_TempDBTestCase):
         raw_zip = self._build_mixed_contest()
         with self.assertRaises(problem_package.PackageImportError):
             problem_package.import_contest_package(self.conn, raw_zip, stop_on_error=True)
-        cnt = self.conn.execute("SELECT COUNT(*) FROM problems").fetchone()[0]
+        cnt = self.conn.scalar(select(func.count(Problem.id)))
         self.assertEqual(cnt, 0)
 
     def test_stop_on_error_true_rolls_back_previous_problems_on_db_error(self) -> None:
@@ -601,8 +603,8 @@ class PartialFailureAndRollbackTests(_TempDBTestCase):
         orig_add_tc = testcases.add_testcase
 
         def fail_on_p2(conn, pid, inp, out, is_sample=False, rank=None):
-            row = conn.execute("SELECT title FROM problems WHERE id = ?", (pid,)).fetchone()
-            if row and row["title"] == "P2":
+            row = conn.get(Problem, pid)
+            if row and row.title == "P2":
                 raise RuntimeError("boom on P2")
             return orig_add_tc(conn, pid, inp, out, is_sample=is_sample, rank=rank)
 
@@ -610,7 +612,7 @@ class PartialFailureAndRollbackTests(_TempDBTestCase):
             with self.assertRaises(problem_package.PackageImportError):
                 problem_package.import_contest_package(self.conn, raw_zip, stop_on_error=True)
 
-        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM problems").fetchone()[0], 0)
+        self.assertEqual(self.conn.scalar(select(func.count(Problem.id))), 0)
         self.assertEqual(list(config.TESTCASE_DIR.iterdir()), [])
 
     def test_icpc_2023_interactive_and_multipass_supported(self) -> None:
@@ -663,11 +665,12 @@ class PartialFailureAndRollbackTests(_TempDBTestCase):
         self.assertEqual(res["imported"][0]["pass_limit"], 1)
         self.assertEqual(res["imported"][0]["sample_count"], 1)
         self.assertEqual(res["imported"][0]["secret_count"], 1)
-        inter_row = self.conn.execute("SELECT is_interactive, pass_limit, hint FROM problems WHERE id = ?", (inter_pid,)).fetchone()
-        self.assertEqual(inter_row["is_interactive"], 1)
-        self.assertEqual(inter_row["pass_limit"], 1)
-        self.assertIn("[채점기 → 제출] 1 100", inter_row["hint"])
-        self.assertIn("[제출 → 채점기] ? 42", inter_row["hint"])
+        inter_row = self.conn.get(Problem, inter_pid)
+        assert inter_row is not None
+        self.assertEqual(inter_row.is_interactive, 1)
+        self.assertEqual(inter_row.pass_limit, 1)
+        self.assertIn("[채점기 → 제출] 1 100", inter_row.hint)
+        self.assertIn("[제출 → 채점기] ? 42", inter_row.hint)
 
         # 2) Interactive multi-pass problem
         imp_pid = res["imported"][1]["problem_id"]
@@ -678,24 +681,31 @@ class PartialFailureAndRollbackTests(_TempDBTestCase):
         mp_pid = res["imported"][2]["problem_id"]
         self.assertFalse(res["imported"][2]["is_interactive"])
         self.assertEqual(res["imported"][2]["pass_limit"], 3)
-        mp_row = self.conn.execute("SELECT pass_limit, hint FROM problems WHERE id = ?", (mp_pid,)).fetchone()
-        self.assertEqual(mp_row["pass_limit"], 3)
-        self.assertIn("Pass 1", mp_row["hint"])
-        self.assertIn("Pass 2", mp_row["hint"])
+        mp_row = self.conn.get(Problem, mp_pid)
+        assert mp_row is not None
+        self.assertEqual(mp_row.pass_limit, 3)
+        self.assertIn("Pass 1", mp_row.hint)
+        self.assertIn("Pass 2", mp_row.hint)
 
         # Verify judgehost_api.fetch_work emits combined_run_compare=True & run_p{id} for interactive,
         # and pass_limit=3 & compare_p{id} for multi-pass
-        self.conn.execute(
-            "INSERT INTO users (username, password_hash, is_admin, created_at) VALUES (?, ?, 0, ?)",
-            ("alice", "x", db.now()),
-        )
-        uid = self.conn.execute("SELECT id FROM users WHERE username = 'alice'").fetchone()["id"]
-        for pid in (inter_pid, imp_pid, mp_pid):
-            self.conn.execute(
-                "INSERT INTO submissions (problem_id, user_id, language, source, code_length, result, submitted_at)"
-                " VALUES (?, ?, 'python3', 'print(1)', 8, 'PD', ?)",
-                (pid, uid, db.now()),
-            )
+        with db.transaction(self.conn):
+            u = User(username="alice", password_hash="x", is_admin=0, created_at=db.now())
+            self.conn.add(u)
+            self.conn.flush()
+            uid = u.id
+            for pid in (inter_pid, imp_pid, mp_pid):
+                self.conn.add(
+                    Submission(
+                        problem_id=pid,
+                        user_id=uid,
+                        language="python3",
+                        source="print(1)",
+                        code_length=8,
+                        result="PD",
+                        submitted_at=db.now(),
+                    )
+                )
 
         def _fetch():
             req = Request(
@@ -789,35 +799,36 @@ class PartialFailureAndRollbackTests(_TempDBTestCase):
         )
         res = problem_package.import_package(self.conn, raw_zip, is_public=True)
         pid = res["problem_id"]
-        row = self.conn.execute("SELECT * FROM problems WHERE id = ?", (pid,)).fetchone()
+        row = self.conn.get(Problem, pid)
+        assert row is not None
 
         # Macros expanded and stripped; illustration/figure resolved to real asset URLs (preferring .svg over .pdf)
-        self.assertNotIn("\\newcommand", row["description"])
-        self.assertNotIn("\\illustration", row["description"])
-        self.assertIn(f"/problems/{pid}/assets/photo.jpg", row["description"])
-        self.assertIn(f"/problems/{pid}/assets/diagram.svg", row["description"])
-        self.assertIn("https://example.org/File:D%C3%BClmen_--_2013.jpg", row["description"])
-        self.assertIn("Jonathan built a machine (see Figure 1).", row["description"])
-        self.assertIn("colors – red, green, blue.", row["description"])
+        self.assertNotIn("\\newcommand", row.description)
+        self.assertNotIn("\\illustration", row.description)
+        self.assertIn(f"/problems/{pid}/assets/photo.jpg", row.description)
+        self.assertIn(f"/problems/{pid}/assets/diagram.svg", row.description)
+        self.assertIn("https://example.org/File:D%C3%BClmen_--_2013.jpg", row.description)
+        self.assertIn("Jonathan built a machine (see Figure 1).", row.description)
+        self.assertIn("colors – red, green, blue.", row.description)
 
         # Input: macros expanded, inline math unwrapped, quotes/texttt fixed, footnote cleaned, nested list
-        self.assertIn("$1 \\le n \\le 5 \\cdot 10^5$", row["input_spec"])
-        self.assertIn("$a \\neq b$", row["input_spec"])
-        self.assertIn("`r`, `K`, `#`", row["input_spec"])
-        self.assertIn("*(참고: Foot note.)*", row["input_spec"])
-        self.assertIn("    - Nested item.", row["input_spec"])
+        self.assertIn("$1 \\le n \\le 5 \\cdot 10^5$", row.input_spec)
+        self.assertIn("$a \\neq b$", row.input_spec)
+        self.assertIn("`r`, `K`, `#`", row.input_spec)
+        self.assertIn("*(참고: Foot note.)*", row.input_spec)
+        self.assertIn("    - Nested item.", row.input_spec)
 
         # Output: no indented <pre><code>, no \nextsample leak
-        self.assertNotIn("\\nextsample", row["output_spec"])
-        out_html = markdown_render.render_markdown(row["output_spec"])
+        self.assertNotIn("\\nextsample", row.output_spec)
+        out_html = markdown_render.render_markdown(row.output_spec)
         self.assertNotIn("<pre>", out_html)
-        in_html = markdown_render.render_markdown(row["input_spec"])
+        in_html = markdown_render.render_markdown(row.input_spec)
         self.assertIn("<ul>", in_html)
         self.assertNotIn("<pre>", in_html)
 
         # Post-output \nextsample note routed to hint under Sample 2
-        self.assertIn("### 예제 2 설명", row["hint"])
-        self.assertIn("Sample 2 explanation.", row["hint"])
+        self.assertIn("### 예제 2 설명", row.hint)
+        self.assertIn("Sample 2 explanation.", row.hint)
 
         # Asset files saved on disk and served safely via route
         self.assertTrue((config.ASSETS_DIR / str(pid) / "photo.jpg").is_file())
@@ -862,9 +873,10 @@ class PartialFailureAndRollbackTests(_TempDBTestCase):
         self.assertTrue(res["has_pdf"])
         self.assertTrue(res["prefer_pdf"])
 
-        row = self.conn.execute("SELECT statement_pdf, prefer_pdf FROM problems WHERE id = ?", (pid,)).fetchone()
-        self.assertEqual(row["statement_pdf"], "problem.en.pdf")
-        self.assertEqual(row["prefer_pdf"], 1)
+        row = self.conn.get(Problem, pid)
+        assert row is not None
+        self.assertEqual(row.statement_pdf, "problem.en.pdf")
+        self.assertEqual(row.prefer_pdf, 1)
 
         def _req(path: str, qs: str = "") -> Request:
             return Request(
@@ -909,7 +921,10 @@ class PartialFailureAndRollbackTests(_TempDBTestCase):
         self.assertIn("attachment;", dl_resp.headers.get("content-disposition", ""))
 
         # Private problem PDF must not be accessible to anonymous users
-        self.conn.execute("UPDATE problems SET is_public = 0 WHERE id = ?", (pid,))
+        with db.transaction(self.conn):
+            p_priv = self.conn.get(Problem, pid)
+            assert p_priv is not None
+            p_priv.is_public = 0
         from fastapi import HTTPException
 
         with self.assertRaises(HTTPException) as ctx:
@@ -941,40 +956,36 @@ class PartialFailureAndRollbackTests(_TempDBTestCase):
         # Figure PDF (signs.pdf) must NOT be treated as statement_pdf
         self.assertFalse(res["has_pdf"])
         self.assertFalse(res["prefer_pdf"])
-        row = self.conn.execute("SELECT * FROM problems WHERE id = ?", (pid,)).fetchone()
-        self.assertEqual(row["statement_pdf"], "")
+        row = self.conn.get(Problem, pid)
+        assert row is not None
+        self.assertEqual(row.statement_pdf, "")
         # problem.en.tex must beat problem-slide.en.tex
-        self.assertIn("Main body.", row["description"])
-        self.assertNotIn("Short slide.", row["description"])
+        self.assertIn("Main body.", row.description)
+        self.assertNotIn("Short slide.", row.description)
         # 2-arg \illustration must resolve cleanly without leaking LaTeX
-        self.assertNotIn("\\illustration", row["description"])
-        self.assertIn(f"/problems/{pid}/assets/logo.png", row["description"])
+        self.assertNotIn("\\illustration", row.description)
+        self.assertIn(f"/problems/{pid}/assets/logo.png", row.description)
         # \subsection* in post-Output hint must convert to Markdown heading
-        self.assertIn("#### Explanation of Sample 1", row["hint"])
-        self.assertNotIn("\\subsection", row["hint"])
+        self.assertIn("#### Explanation of Sample 1", row.hint)
+        self.assertNotIn("\\subsection", row.hint)
 
     def test_problem_author_links_profile_and_hides_when_empty(self) -> None:
-        self.conn.execute(
-            "INSERT INTO users (username, password_hash, is_admin, created_at) VALUES (?, ?, 0, ?)",
-            ("Sinoka", "x", db.now()),
-        )
-        self.conn.execute(
-            "INSERT INTO users (username, password_hash, is_admin, created_at) VALUES (?, ?, 0, ?)",
-            ("OtherUser", "x", db.now()),
-        )
         ts = db.now()
-        self.conn.execute(
-            "INSERT INTO problems (id, title, source, author, description, input_spec, output_spec, hint,"
-            " time_limit_ms, memory_limit_mb, is_public, created_at, updated_at)"
-            " VALUES (2001, 'No Author Prob', '', '', 'desc', 'in', 'out', '', 1000, 256, 1, ?, ?)",
-            (ts, ts),
-        )
-        self.conn.execute(
-            "INSERT INTO problems (id, title, source, author, description, input_spec, output_spec, hint,"
-            " time_limit_ms, memory_limit_mb, is_public, created_at, updated_at)"
-            " VALUES (2002, 'With Author Prob', '', 'sinoka, GuestSetter', 'desc', 'in', 'out', '', 1000, 256, 1, ?, ?)",
-            (ts, ts),
-        )
+        with db.transaction(self.conn):
+            self.conn.add_all([
+                User(username="Sinoka", password_hash="x", is_admin=0, created_at=ts),
+                User(username="OtherUser", password_hash="x", is_admin=0, created_at=ts),
+                Problem(
+                    id=2001, title="No Author Prob", source="", author="", description="desc",
+                    input_spec="in", output_spec="out", hint="", time_limit_ms=1000, memory_limit_mb=256,
+                    is_public=1, created_at=ts, updated_at=ts,
+                ),
+                Problem(
+                    id=2002, title="With Author Prob", source="", author="sinoka, GuestSetter", description="desc",
+                    input_spec="in", output_spec="out", hint="", time_limit_ms=1000, memory_limit_mb=256,
+                    is_public=1, created_at=ts, updated_at=ts,
+                ),
+            ])
 
         def _req(path: str) -> Request:
             return Request(
@@ -1017,11 +1028,11 @@ class PartialFailureAndRollbackTests(_TempDBTestCase):
 class AdminImportRouteTests(_TempDBTestCase):
     def setUp(self) -> None:
         super().setUp()
-        self.conn.execute(
-            "INSERT INTO users (username, password_hash, is_admin, created_at) VALUES (?, ?, 1, ?)",
-            ("admin", "dummyhash", db.now()),
-        )
-        self.admin_id = self.conn.execute("SELECT id FROM users WHERE username = 'admin'").fetchone()["id"]
+        with db.transaction(self.conn):
+            u = User(username="admin", password_hash="dummyhash", is_admin=1, created_at=db.now())
+            self.conn.add(u)
+            self.conn.flush()
+            self.admin_id = u.id
 
     def _make_multipart_request(
         self,
@@ -1118,9 +1129,10 @@ class AdminImportRouteTests(_TempDBTestCase):
         )
         resp = asyncio.run(admin_routes.import_problem_package(req, self.conn))
         self.assertEqual(resp.status_code, 303)
-        row = self.conn.execute("SELECT title, source FROM problems ORDER BY id DESC LIMIT 1").fetchone()
-        self.assertEqual(row["title"], "Single Prob")
-        self.assertEqual(row["source"], "My Override 2025")
+        row = self.conn.scalar(select(Problem).order_by(Problem.id.desc()).limit(1))
+        assert row is not None
+        self.assertEqual(row.title, "Single Prob")
+        self.assertEqual(row.source, "My Override 2025")
 
 
 if __name__ == "__main__":

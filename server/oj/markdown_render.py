@@ -1,4 +1,4 @@
-"""Markdown rendering with HTML sanitization and LaTeX math protection for KaTeX."""
+"""Markdown rendering with permissive HTML (blocking <script> and JS vectors) and LaTeX math protection."""
 
 from __future__ import annotations
 
@@ -17,38 +17,18 @@ MATH_RE = re.compile(
 )
 CODE_RE = re.compile(r"(```.*?```|`[^`\n]+`)", re.DOTALL)
 
-ALLOWED_TAGS = frozenset({
-    "p", "br", "hr",
-    "h1", "h2", "h3", "h4", "h5", "h6",
-    "strong", "b", "em", "i", "u", "s", "del", "sup", "sub", "mark", "kbd",
-    "code", "pre", "blockquote",
-    "ul", "ol", "li",
-    "table", "thead", "tbody", "tr", "th", "td",
-    "details", "summary", "figure", "figcaption",
-    "a", "img", "span", "div",
+# HTML5 void elements (must not push onto open tag stack)
+VOID_TAGS = frozenset({
+    "area", "base", "br", "col", "embed", "hr", "img", "input",
+    "link", "meta", "param", "source", "track", "wbr",
 })
-VOID_TAGS = frozenset({"br", "hr", "img"})
-DROP_VOID_TAGS = frozenset({"embed", "input", "meta", "link"})
-DROP_CONTENT_TAGS = frozenset({
-    "script", "style", "iframe", "object", "svg", "math",
-    "form", "textarea", "button", "select", "option",
-})
-LANG_CLASS_RE = re.compile(r"^language-[A-Za-z0-9_+-]{1,32}$")
-SAFE_BLOCK_CLASSES = frozenset({
-    "table-wrap",
-    "markdown-alert",
-    "markdown-alert-note",
-    "markdown-alert-tip",
-    "markdown-alert-important",
-    "markdown-alert-warning",
-    "markdown-alert-caution",
-    "markdown-alert-title",
-    "task-list-item",
-    "task-box",
-    "task-box-checked",
-})
-SAFE_LINK_SCHEMES = frozenset({"", "http", "https", "mailto"})
-SAFE_IMG_SCHEMES = frozenset({"", "http", "https"})
+# Only <script> tags (and their inner content) are completely stripped
+DROP_CONTENT_TAGS = frozenset({"script"})
+RAW_TEXT_TAGS = frozenset({"style"})
+URL_ATTRS = frozenset({"href", "src", "xlink:href", "action", "formaction", "poster", "data"})
+SAFE_URL_SCHEMES = frozenset({"", "http", "https", "mailto", "tel"})
+TAG_NAME_RE = re.compile(r"^[a-z][a-z0-9:-]*$")
+ATTR_NAME_RE = re.compile(r"^[a-z_:][a-z0-9_.:-]*$")
 
 STRIKE_RE = re.compile(r"(?<!~)~~(?!\s)(.+?)(?<!\s)~~(?!~)")
 GH_ALERT_RE = re.compile(
@@ -67,83 +47,93 @@ GH_ALERT_TITLES = {
     "caution": "Caution",
 }
 TASK_ITEM_RE = re.compile(r"<li>(\s*(?:<p>)?)\[([ xX])\]\s+")
-TABLE_WRAP_RE = re.compile(r"(<table>.*?</table>)", re.DOTALL)
+TABLE_WRAP_RE = re.compile(r"(<table\b[^>]*>.*?</table>)", re.DOTALL)
 
 
-def _is_safe_url(url: str, allowed_schemes: frozenset[str]) -> bool:
+def _is_safe_url(url: str) -> bool:
     u = url.strip()
-    if not u or any(ord(c) < 32 for c in u):
+    if not u:
+        return True
+    if any(ord(c) < 32 for c in u):
         return False
     parsed = urlsplit(u)
     if not parsed.scheme and parsed.netloc:
         # Block protocol-relative URLs (e.g., //evil.example/...)
         return False
-    return parsed.scheme.lower() in allowed_schemes
+    scheme = parsed.scheme.lower()
+    if scheme == "data":
+        # Allow data:image/* (excluding svg+xml which can contain script)
+        rest = u[5:].lstrip().lower()
+        return rest.startswith(("image/png", "image/jpeg", "image/jpg", "image/gif", "image/webp"))
+    return scheme in SAFE_URL_SCHEMES
 
 
 class _HTMLSanitizer(HTMLParser):
+    """Allow general HTML for problem statements while blocking <script> and inline JS handlers."""
+
     def __init__(self) -> None:
         super().__init__(convert_charrefs=False)
         self.parts: list[str] = []
         self._drop_depth = 0
+        self._raw_depth = 0
         self._open_stack: list[str] = []
 
-    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+    def _emit_start(self, tag: str, attrs: list[tuple[str, str | None]], self_closing: bool) -> None:
         t = tag.lower()
-        if t in DROP_VOID_TAGS:
-            return
         if self._drop_depth > 0:
-            if t in DROP_CONTENT_TAGS:
+            if t in DROP_CONTENT_TAGS and not self_closing:
                 self._drop_depth += 1
             return
         if t in DROP_CONTENT_TAGS:
-            self._drop_depth = 1
+            if not self_closing:
+                self._drop_depth = 1
             return
-        if t not in ALLOWED_TAGS:
+        if not TAG_NAME_RE.match(t):
             return
 
         clean_attrs: list[str] = []
+        has_rel = False
         is_ext_link = False
         for k, v in attrs:
-            if v is None:
-                continue
             attr = k.lower()
-            if t == "a" and attr == "href":
-                if _is_safe_url(v, SAFE_LINK_SCHEMES):
-                    clean_attrs.append(f'href="{html.escape(v.strip(), quote=True)}"')
-                    if urlsplit(v.strip()).scheme.lower() in ("http", "https"):
-                        is_ext_link = True
-            elif t == "a" and attr == "title":
-                clean_attrs.append(f'title="{html.escape(v, quote=True)}"')
-            elif t == "img" and attr == "src":
-                if _is_safe_url(v, SAFE_IMG_SCHEMES):
-                    clean_attrs.append(f'src="{html.escape(v.strip(), quote=True)}"')
-            elif t == "img" and attr in ("alt", "title"):
-                clean_attrs.append(f'{attr}="{html.escape(v, quote=True)}"')
-            elif t in ("code", "pre") and attr == "class":
-                safe_classes = [c for c in v.split() if LANG_CLASS_RE.match(c)]
-                if safe_classes:
-                    clean_attrs.append(f'class="{" ".join(safe_classes)}"')
-            elif t in ("div", "p", "span", "li") and attr == "class":
-                safe_classes = [c for c in v.split() if c in SAFE_BLOCK_CLASSES]
-                if safe_classes:
-                    clean_attrs.append(f'class="{" ".join(safe_classes)}"')
-            elif t == "details" and attr == "open":
-                clean_attrs.append("open")
-            elif t in ("th", "td") and attr == "align":
-                if v.lower() in ("left", "center", "right"):
-                    clean_attrs.append(f'align="{v.lower()}"')
-            elif t in ("th", "td") and attr in ("colspan", "rowspan"):
-                if v.isdigit():
-                    clean_attrs.append(f'{attr}="{v}"')
+            if not ATTR_NAME_RE.match(attr):
+                continue
+            # Strip inline event handlers (onclick, onerror, onload, ...) and srcdoc
+            if attr.startswith("on") or attr == "srcdoc":
+                continue
+            if v is None:
+                clean_attrs.append(attr)
+                continue
+            if attr in URL_ATTRS:
+                if not _is_safe_url(v):
+                    continue
+                v_clean = v.strip()
+                clean_attrs.append(f'{attr}="{html.escape(v_clean, quote=True)}"')
+                if t == "a" and attr == "href" and urlsplit(v_clean).scheme.lower() in ("http", "https"):
+                    is_ext_link = True
+                continue
+            if attr == "rel":
+                has_rel = True
+            clean_attrs.append(f'{attr}="{html.escape(v, quote=True)}"')
 
-        if is_ext_link:
+        if is_ext_link and not has_rel:
             clean_attrs.append('rel="noopener noreferrer"')
 
         attr_str = (" " + " ".join(clean_attrs)) if clean_attrs else ""
+        if self_closing and t not in VOID_TAGS:
+            self.parts.append(f"<{t}{attr_str} />")
+            return
         self.parts.append(f"<{t}{attr_str}>")
         if t not in VOID_TAGS:
             self._open_stack.append(t)
+            if t in RAW_TEXT_TAGS:
+                self._raw_depth += 1
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        self._emit_start(tag, attrs, self_closing=False)
+
+    def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        self._emit_start(tag, attrs, self_closing=True)
 
     def handle_endtag(self, tag: str) -> None:
         t = tag.lower()
@@ -151,15 +141,23 @@ class _HTMLSanitizer(HTMLParser):
             if t in DROP_CONTENT_TAGS:
                 self._drop_depth -= 1
             return
-        if t in ALLOWED_TAGS and t not in VOID_TAGS and t in self._open_stack:
+        if t in VOID_TAGS or not TAG_NAME_RE.match(t):
+            return
+        if t in self._open_stack:
             while self._open_stack:
                 top = self._open_stack.pop()
+                if top in RAW_TEXT_TAGS and self._raw_depth > 0:
+                    self._raw_depth -= 1
                 self.parts.append(f"</{top}>")
                 if top == t:
                     break
 
     def handle_data(self, data: str) -> None:
-        if self._drop_depth == 0:
+        if self._drop_depth > 0:
+            return
+        if self._raw_depth > 0:
+            self.parts.append(data)
+        else:
             self.parts.append(html.escape(data, quote=False))
 
     def handle_entityref(self, name: str) -> None:
@@ -170,9 +168,17 @@ class _HTMLSanitizer(HTMLParser):
         if self._drop_depth == 0:
             self.parts.append(f"&#{name};")
 
+    def handle_comment(self, data: str) -> None:
+        if self._drop_depth == 0:
+            safe_comment = data.replace("-->", "--&gt;")
+            self.parts.append(f"<!--{safe_comment}-->")
+
     def get_html(self) -> str:
         while self._open_stack:
-            self.parts.append(f"</{self._open_stack.pop()}>")
+            top = self._open_stack.pop()
+            if top in RAW_TEXT_TAGS and self._raw_depth > 0:
+                self._raw_depth -= 1
+            self.parts.append(f"</{top}>")
         return "".join(self.parts)
 
 

@@ -1049,6 +1049,112 @@ label.check {
 }
 .avatar-preview p { margin: var(--sp-3) 0 0; }
 
+/* Board */
+.tag-pin {
+  background: #fff8c5;
+  border-color: #d4a72c88;
+  color: #7d4e00;
+}
+.board-pid-input {
+  width: 105px;
+}
+.board-row-pinned td {
+  background: #fffdf0;
+}
+.board-row-pinned:hover td {
+  background: #fff8dc;
+}
+.board-title-link {
+  color: var(--text);
+  font-weight: 500;
+}
+.board-title-link:hover {
+  color: var(--primary);
+}
+.board-like-count {
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.board-like-count.has-likes {
+  color: #cf222e;
+  font-weight: 600;
+}
+.board-filter-banner,
+.board-problem-bar {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  flex-wrap: wrap;
+  padding: var(--sp-3) var(--sp-4);
+  margin-bottom: var(--sp-4);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+}
+.board-problem-link {
+  font-size: 15px;
+  font-weight: 600;
+}
+.post-meta {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  flex-wrap: wrap;
+  margin-bottom: var(--sp-4);
+  font-size: 13px;
+}
+.post-card {
+  padding: var(--sp-5);
+  margin-bottom: var(--sp-5);
+  background: #fff;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  min-height: 160px;
+}
+.post-body {
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-size: 15px;
+  line-height: 1.7;
+}
+.post-like-bar {
+  display: flex;
+  justify-content: center;
+  margin: var(--sp-5) 0;
+}
+.like-btn {
+  min-width: 120px;
+  height: 40px;
+  border-radius: 20px;
+}
+.like-btn.liked {
+  background: #ffebe9;
+  border-color: #ff8182;
+  color: #cf222e;
+}
+.like-btn.liked:hover {
+  background: #ffdce0;
+}
+.board-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-4);
+  max-width: 820px;
+}
+.board-form label {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  font-weight: 600;
+}
+.board-form label.checkbox-label {
+  flex-direction: row;
+  align-items: center;
+  gap: var(--sp-2);
+  font-weight: 500;
+  cursor: pointer;
+}
+
 /* Responsive */
 @media (max-width: 720px) {
   .container { padding: 0 var(--sp-4); }

@@ -1,18 +1,20 @@
-"""Admin pages: problems, testcases, users, judgehosts, rejudge."""
+"""Admin pages: problems, testcases, users, judgehosts, rejudge (SQLAlchemy 2.0 ORM)."""
 
 from __future__ import annotations
 
 import io
 import re
-import sqlite3
 import zipfile
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import JSONResponse, RedirectResponse, Response
+from sqlalchemy import case, distinct, func, select
+from sqlalchemy.orm import Session
 
 from .. import assets, config, judging, problem_package, testcases
 from ..db import get_db, next_problem_id, now, transaction
+from ..models import Judgehost, Problem, Submission, Testcase, User
 from ..security import flash, require_admin, verify_csrf
 from ..templating import render
 
@@ -35,31 +37,56 @@ def _normalize_authors(raw: str) -> str:
     return ", ".join(names)
 
 
-def _all_usernames(conn: sqlite3.Connection) -> list[str]:
-    return [r["username"] for r in conn.execute("SELECT username FROM users ORDER BY username COLLATE NOCASE")]
+def _all_usernames(conn: Session) -> list[str]:
+    return list(conn.scalars(select(User.username).order_by(func.lower(User.username))))
 
 
-def _get_problem(conn: sqlite3.Connection, problem_id: int) -> sqlite3.Row:
-    p = conn.execute("SELECT * FROM problems WHERE id = ?", (problem_id,)).fetchone()
+def _get_problem(conn: Session, problem_id: int) -> Problem:
+    p = conn.get(Problem, problem_id)
     if p is None:
         raise HTTPException(404, "문제를 찾을 수 없습니다.")
     return p
 
 
 @router.get("")
-def dashboard(request: Request, conn: sqlite3.Connection = Depends(get_db)):
+def dashboard(request: Request, conn: Session = Depends(get_db)):
     require_admin(request, conn)
+    tc_cnt_sq = (
+        select(func.count(Testcase.id))
+        .where(Testcase.problem_id == Problem.id)
+        .correlate(Problem)
+        .scalar_subquery()
+    )
+    sample_cnt_sq = (
+        select(func.count(Testcase.id))
+        .where(Testcase.problem_id == Problem.id, Testcase.is_sample == 1)
+        .correlate(Problem)
+        .scalar_subquery()
+    )
     problems = conn.execute(
-        "SELECT p.id, p.title, p.source, p.is_public, p.is_preparing, p.category, p.is_special_judge,"
-        " p.time_limit_ms, p.memory_limit_mb,"
-        " (SELECT COUNT(*) FROM testcases t WHERE t.problem_id = p.id) AS tc_count,"
-        " (SELECT COUNT(*) FROM testcases t WHERE t.problem_id = p.id AND t.is_sample = 1) AS sample_count"
-        " FROM problems p ORDER BY p.id"
-    ).fetchall()
-    judgehosts = conn.execute("SELECT * FROM judgehosts ORDER BY hostname").fetchall()
+        select(
+            Problem.id,
+            Problem.title,
+            Problem.source,
+            Problem.is_public,
+            Problem.is_preparing,
+            Problem.category,
+            Problem.is_special_judge,
+            Problem.time_limit_ms,
+            Problem.memory_limit_mb,
+            tc_cnt_sq.label("tc_count"),
+            sample_cnt_sq.label("sample_count"),
+        ).order_by(Problem.id)
+    ).mappings().all()
+
+    judgehosts = list(conn.scalars(select(Judgehost).order_by(Judgehost.hostname)))
     queue = conn.execute(
-        "SELECT SUM(result = 'PD') AS pending, SUM(result = 'JG') AS judging, SUM(result = 'IE') AS errors FROM submissions"
-    ).fetchone()
+        select(
+            func.sum(case((Submission.result == "PD", 1), else_=0)).label("pending"),
+            func.sum(case((Submission.result == "JG", 1), else_=0)).label("judging"),
+            func.sum(case((Submission.result == "IE", 1), else_=0)).label("errors"),
+        )
+    ).mappings().one()
     return render(request, conn, "admin/dashboard.html", problems=problems, judgehosts=judgehosts, queue=queue)
 
 
@@ -122,7 +149,7 @@ def _extract_validator_from_zip(raw: bytes, fallback_lang: str) -> tuple[str | N
     return code, lang, name, None
 
 
-async def _problem_form_values(form, existing: sqlite3.Row | None = None) -> tuple[dict, str | None]:
+async def _problem_form_values(form, existing: Problem | None = None) -> tuple[dict, str | None]:
     values = {k: (form.get(k) or "").replace("\r\n", "\n") for k in PROBLEM_FIELDS}
     values["title"] = values["title"].strip()
     values["source"] = values["source"].strip()
@@ -136,13 +163,12 @@ async def _problem_form_values(form, existing: sqlite3.Row | None = None) -> tup
     vlang = (form.get("validator_lang") or "python3").strip()
     values["validator_lang"] = vlang if vlang in config.VALIDATOR_LANGS else "python3"
     values["validator_code"] = (form.get("validator_code") or "").replace("\r\n", "\n").replace("\r", "\n")
-    values["validator_filename"] = existing["validator_filename"] if existing is not None else ""
-    existing_bundle = existing["validator_files_json"] if existing is not None else ""
-    existing_code = existing["validator_code"] if existing is not None else ""
-    # Keep multi-file bundle unless validator_code was modified or a new file was uploaded
+    values["validator_filename"] = existing.validator_filename if existing is not None else ""
+    existing_bundle = existing.validator_files_json if existing is not None else ""
+    existing_code = existing.validator_code if existing is not None else ""
     values["validator_files_json"] = existing_bundle if (existing_bundle and values["validator_code"] == existing_code) else ""
 
-    existing_pdf = (existing["statement_pdf"] or "") if (existing is not None and "statement_pdf" in existing.keys()) else ""
+    existing_pdf = (existing.statement_pdf or "") if existing is not None else ""
     values["statement_pdf"] = existing_pdf
     values["prefer_pdf"] = 1 if form.get("prefer_pdf") else 0
     values["_pdf_upload_bytes"] = None
@@ -166,7 +192,6 @@ async def _problem_form_values(form, existing: sqlite3.Row | None = None) -> tup
         values["_pdf_upload_name"] = safe_pdf
         values["statement_pdf"] = safe_pdf
         values["_pdf_remove"] = False
-        # Auto-enable PDF display when uploading a PDF if markdown description is empty
         if not values["description"].strip() and not form.get("prefer_pdf"):
             values["prefer_pdf"] = 1
 
@@ -226,7 +251,7 @@ def _wants_json(request: Request) -> bool:
 
 
 @router.get("/problems/import")
-def import_problem_form(request: Request, conn: sqlite3.Connection = Depends(get_db)):
+def import_problem_form(request: Request, conn: Session = Depends(get_db)):
     require_admin(request, conn)
     return render(
         request,
@@ -248,7 +273,7 @@ def import_problem_form(request: Request, conn: sqlite3.Connection = Depends(get
 
 
 @router.post("/problems/import")
-async def import_problem_package(request: Request, conn: sqlite3.Connection = Depends(get_db)):
+async def import_problem_package(request: Request, conn: Session = Depends(get_db)):
     require_admin(request, conn)
     wants_json = _wants_json(request)
     form = await request.form()
@@ -450,7 +475,7 @@ async def import_problem_package(request: Request, conn: sqlite3.Connection = De
 
 
 @router.get("/problems/new")
-def new_problem_form(request: Request, conn: sqlite3.Connection = Depends(get_db)):
+def new_problem_form(request: Request, conn: Session = Depends(get_db)):
     require_admin(request, conn)
     p = {
         "id": "", "title": "", "source": "", "author": "", "description": "", "input_spec": "", "output_spec": "",
@@ -459,53 +484,83 @@ def new_problem_form(request: Request, conn: sqlite3.Connection = Depends(get_db
         "validator_lang": "python3", "validator_code": "", "validator_filename": "",
         "statement_pdf": "", "prefer_pdf": 0,
     }
-    return render(request, conn, "admin/problem_form.html", p=p, is_new=True,
-                  next_id=next_problem_id(conn), usernames=_all_usernames(conn))
+    return render(
+        request,
+        conn,
+        "admin/problem_form.html",
+        p=p,
+        is_new=True,
+        next_id=next_problem_id(conn),
+        usernames=_all_usernames(conn),
+    )
 
 
 @router.post("/problems/new")
-async def create_problem(request: Request, conn: sqlite3.Connection = Depends(get_db)):
+async def create_problem(request: Request, conn: Session = Depends(get_db)):
     require_admin(request, conn)
     form = await request.form()
     values, error = await _problem_form_values(form)
     pid_raw = (form.get("id") or "").strip()
     with transaction(conn):
         pid = int(pid_raw) if pid_raw.isdigit() else next_problem_id(conn)
-        if not error and conn.execute("SELECT 1 FROM problems WHERE id = ?", (pid,)).fetchone():
+        if not error and conn.get(Problem, pid) is not None:
             error = f"{pid}번 문제가 이미 존재합니다."
         if not error:
             if values["_pdf_upload_bytes"] is not None:
                 values["statement_pdf"] = assets.save_asset(pid, values["_pdf_upload_name"], values["_pdf_upload_bytes"])
             ts = now()
-            conn.execute(
-                "INSERT INTO problems (id, title, source, author, description, input_spec, output_spec, hint,"
-                " time_limit_ms, memory_limit_mb, is_public, is_preparing, category, is_special_judge, is_interactive, pass_limit,"
-                " validator_lang, validator_code, validator_filename, statement_pdf, prefer_pdf, created_at, updated_at)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (pid, values["title"], values["source"], values["author"], values["description"], values["input_spec"],
-                 values["output_spec"], values["hint"], values["time_limit_ms"], values["memory_limit_mb"],
-                 values["is_public"], values["is_preparing"], values["category"], values["is_special_judge"], values["is_interactive"],
-                 values["pass_limit"], values["validator_lang"], values["validator_code"],
-                 values["validator_filename"], values["statement_pdf"], values["prefer_pdf"], ts, ts),
+            conn.add(
+                Problem(
+                    id=pid,
+                    title=values["title"],
+                    source=values["source"],
+                    author=values["author"],
+                    description=values["description"],
+                    input_spec=values["input_spec"],
+                    output_spec=values["output_spec"],
+                    hint=values["hint"],
+                    time_limit_ms=values["time_limit_ms"],
+                    memory_limit_mb=values["memory_limit_mb"],
+                    is_public=values["is_public"],
+                    is_preparing=values["is_preparing"],
+                    category=values["category"],
+                    is_special_judge=values["is_special_judge"],
+                    is_interactive=values["is_interactive"],
+                    pass_limit=values["pass_limit"],
+                    validator_lang=values["validator_lang"],
+                    validator_code=values["validator_code"],
+                    validator_filename=values["validator_filename"],
+                    statement_pdf=values["statement_pdf"],
+                    prefer_pdf=values["prefer_pdf"],
+                    created_at=ts,
+                    updated_at=ts,
+                )
             )
     if error:
         flash(request, error, "error")
         values["id"] = pid_raw
-        return render(request, conn, "admin/problem_form.html", p=values, is_new=True,
-                      next_id=next_problem_id(conn), usernames=_all_usernames(conn))
+        return render(
+            request,
+            conn,
+            "admin/problem_form.html",
+            p=values,
+            is_new=True,
+            next_id=next_problem_id(conn),
+            usernames=_all_usernames(conn),
+        )
     flash(request, f"{pid}번 문제가 등록되었습니다. 테스트케이스를 추가해 주세요.", "success")
     return RedirectResponse(f"/admin/problems/{pid}/testcases", status_code=303)
 
 
 @router.get("/problems/{problem_id}/edit")
-def edit_problem_form(request: Request, problem_id: int, conn: sqlite3.Connection = Depends(get_db)):
+def edit_problem_form(request: Request, problem_id: int, conn: Session = Depends(get_db)):
     require_admin(request, conn)
     p = _get_problem(conn, problem_id)
     return render(request, conn, "admin/problem_form.html", p=p, is_new=False, usernames=_all_usernames(conn))
 
 
 @router.post("/problems/{problem_id}/edit")
-async def edit_problem(request: Request, problem_id: int, conn: sqlite3.Connection = Depends(get_db)):
+async def edit_problem(request: Request, problem_id: int, conn: Session = Depends(get_db)):
     require_admin(request, conn)
     existing = _get_problem(conn, problem_id)
     form = await request.form()
@@ -514,7 +569,7 @@ async def edit_problem(request: Request, problem_id: int, conn: sqlite3.Connecti
         flash(request, error, "error")
         values["id"] = problem_id
         return render(request, conn, "admin/problem_form.html", p=values, is_new=False, usernames=_all_usernames(conn))
-    old_pdf = (existing["statement_pdf"] or "") if "statement_pdf" in existing.keys() else ""
+    old_pdf = existing.statement_pdf or ""
     if values["_pdf_upload_bytes"] is not None:
         saved_pdf = assets.save_asset(problem_id, values["_pdf_upload_name"], values["_pdf_upload_bytes"])
         if old_pdf and old_pdf != saved_pdf:
@@ -528,31 +583,49 @@ async def edit_problem(request: Request, problem_id: int, conn: sqlite3.Connecti
             old_path.unlink(missing_ok=True)
         values["statement_pdf"] = ""
         values["prefer_pdf"] = 0
-    conn.execute(
-        "UPDATE problems SET title=?, source=?, author=?, description=?, input_spec=?, output_spec=?, hint=?,"
-        " time_limit_ms=?, memory_limit_mb=?, is_public=?, is_preparing=?, category=?, is_special_judge=?, is_interactive=?, pass_limit=?,"
-        " validator_lang=?, validator_code=?, validator_filename=?, validator_files_json=?,"
-        " statement_pdf=?, prefer_pdf=?, updated_at=? WHERE id=?",
-        (values["title"], values["source"], values["author"], values["description"], values["input_spec"], values["output_spec"],
-         values["hint"], values["time_limit_ms"], values["memory_limit_mb"], values["is_public"], values["is_preparing"],
-         values["category"], values["is_special_judge"], values["is_interactive"], values["pass_limit"],
-         values["validator_lang"], values["validator_code"], values["validator_filename"],
-         values["validator_files_json"], values["statement_pdf"], values["prefer_pdf"], now(), problem_id),
-    )
+
+    with transaction(conn):
+        existing.title = values["title"]
+        existing.source = values["source"]
+        existing.author = values["author"]
+        existing.description = values["description"]
+        existing.input_spec = values["input_spec"]
+        existing.output_spec = values["output_spec"]
+        existing.hint = values["hint"]
+        existing.time_limit_ms = values["time_limit_ms"]
+        existing.memory_limit_mb = values["memory_limit_mb"]
+        existing.is_public = values["is_public"]
+        existing.is_preparing = values["is_preparing"]
+        existing.category = values["category"]
+        existing.is_special_judge = values["is_special_judge"]
+        existing.is_interactive = values["is_interactive"]
+        existing.pass_limit = values["pass_limit"]
+        existing.validator_lang = values["validator_lang"]
+        existing.validator_code = values["validator_code"]
+        existing.validator_filename = values["validator_filename"]
+        existing.validator_files_json = values["validator_files_json"]
+        existing.statement_pdf = values["statement_pdf"]
+        existing.prefer_pdf = values["prefer_pdf"]
+        existing.updated_at = now()
+
     flash(request, "저장되었습니다.", "success")
     return RedirectResponse(f"/admin/problems/{problem_id}/edit", status_code=303)
 
 
 @router.post("/problems/{problem_id}/delete")
-def delete_problem(request: Request, problem_id: int, confirm: str = Form(""),
-                   conn: sqlite3.Connection = Depends(get_db)):
+def delete_problem(
+    request: Request,
+    problem_id: int,
+    confirm: str = Form(""),
+    conn: Session = Depends(get_db),
+):
     require_admin(request, conn)
-    _get_problem(conn, problem_id)
+    p = _get_problem(conn, problem_id)
     if confirm != str(problem_id):
         flash(request, "삭제하려면 문제 번호를 정확히 입력해 주세요.", "error")
         return RedirectResponse(f"/admin/problems/{problem_id}/edit", status_code=303)
     with transaction(conn):
-        conn.execute("DELETE FROM problems WHERE id = ?", (problem_id,))
+        conn.delete(p)
     testcases.delete_problem_files(problem_id)
     assets.delete_problem_assets(problem_id)
     flash(request, f"{problem_id}번 문제를 삭제했습니다.", "success")
@@ -560,17 +633,17 @@ def delete_problem(request: Request, problem_id: int, confirm: str = Form(""),
 
 
 @router.post("/problems/{problem_id}/rejudge")
-def rejudge_problem(request: Request, problem_id: int, conn: sqlite3.Connection = Depends(get_db)):
+def rejudge_problem(request: Request, problem_id: int, conn: Session = Depends(get_db)):
     require_admin(request, conn)
-    n = judging.rejudge_submissions(conn, "problem_id = ?", (problem_id,))
+    n = judging.rejudge_submissions(conn, Submission.problem_id == problem_id)
     flash(request, f"{problem_id}번 문제의 제출 {n}개를 재채점합니다.", "success")
     return RedirectResponse(f"/submissions?problem_id={problem_id}", status_code=303)
 
 
 @router.post("/submissions/{submission_id}/rejudge")
-def rejudge_submission(request: Request, submission_id: int, conn: sqlite3.Connection = Depends(get_db)):
+def rejudge_submission(request: Request, submission_id: int, conn: Session = Depends(get_db)):
     require_admin(request, conn)
-    judging.rejudge_submissions(conn, "id = ?", (submission_id,))
+    judging.rejudge_submissions(conn, Submission.id == submission_id)
     flash(request, f"{submission_id}번 제출을 재채점합니다.", "success")
     return RedirectResponse(f"/submissions/{submission_id}", status_code=303)
 
@@ -579,22 +652,45 @@ def rejudge_submission(request: Request, submission_id: int, conn: sqlite3.Conne
 
 
 @router.get("/problems/{problem_id}/testcases")
-def testcase_list(request: Request, problem_id: int, conn: sqlite3.Connection = Depends(get_db)):
+def testcase_list(request: Request, problem_id: int, conn: Session = Depends(get_db)):
     require_admin(request, conn)
     p = _get_problem(conn, problem_id)
-    rows = conn.execute("SELECT * FROM testcases WHERE problem_id = ? ORDER BY rank, id", (problem_id,)).fetchall()
+    rows = conn.scalars(
+        select(Testcase).where(Testcase.problem_id == problem_id).order_by(Testcase.rank, Testcase.id)
+    ).all()
     tcs = []
     for t in rows:
-        inp = testcases.read(problem_id, t["id"], "input")[:200].decode("utf-8", "replace")
-        out = testcases.read(problem_id, t["id"], "output")[:200].decode("utf-8", "replace")
-        tcs.append(dict(t, input_preview=inp, output_preview=out))
+        inp = testcases.read(problem_id, t.id, "input")[:200].decode("utf-8", "replace")
+        out = testcases.read(problem_id, t.id, "output")[:200].decode("utf-8", "replace")
+        tcs.append(
+            {
+                "id": t.id,
+                "problem_id": t.problem_id,
+                "rank": t.rank,
+                "is_sample": t.is_sample,
+                "md5_input": t.md5_input,
+                "md5_output": t.md5_output,
+                "input_size": t.input_size,
+                "output_size": t.output_size,
+                "created_at": t.created_at,
+                "input_preview": inp,
+                "output_preview": out,
+            }
+        )
     return render(request, conn, "admin/testcases.html", p=p, tcs=tcs)
 
 
 @router.post("/problems/{problem_id}/testcases")
-async def add_testcase(request: Request, problem_id: int, input_text: str = Form(""), output_text: str = Form(""),
-                       is_sample: str = Form(""), input_file: UploadFile | None = File(None),
-                       output_file: UploadFile | None = File(None), conn: sqlite3.Connection = Depends(get_db)):
+async def add_testcase(
+    request: Request,
+    problem_id: int,
+    input_text: str = Form(""),
+    output_text: str = Form(""),
+    is_sample: str = Form(""),
+    input_file: UploadFile | None = File(None),
+    output_file: UploadFile | None = File(None),
+    conn: Session = Depends(get_db),
+):
     require_admin(request, conn)
     _get_problem(conn, problem_id)
     inp = input_text.encode("utf-8")
@@ -623,9 +719,14 @@ def _natural_key(name: str):
 
 
 @router.post("/problems/{problem_id}/testcases/zip")
-async def upload_testcase_zip(request: Request, problem_id: int, archive: UploadFile = File(...),
-                              replace: str = Form(""), sample_count: int = Form(0),
-                              conn: sqlite3.Connection = Depends(get_db)):
+async def upload_testcase_zip(
+    request: Request,
+    problem_id: int,
+    archive: UploadFile = File(...),
+    replace: str = Form(""),
+    sample_count: int = Form(0),
+    conn: Session = Depends(get_db),
+):
     require_admin(request, conn)
     _get_problem(conn, problem_id)
     try:
@@ -696,118 +797,153 @@ async def upload_testcase_zip(request: Request, problem_id: int, archive: Upload
         flash(request, "ZIP 안에서 이름이 같은 .in / .out(.ans) 파일 쌍을 찾지 못했습니다.", "error")
         return RedirectResponse(f"/admin/problems/{problem_id}/testcases", status_code=303)
 
-    old = []
+    old: list[Testcase] = []
     with transaction(conn):
         if replace:
-            old = conn.execute("SELECT * FROM testcases WHERE problem_id = ?", (problem_id,)).fetchall()
+            old = list(conn.scalars(select(Testcase).where(Testcase.problem_id == problem_id)))
             for t in old:
                 testcases.delete_testcase(conn, t)
         for i, stem in enumerate(pairs):
-            testcases.add_testcase(conn, problem_id, inputs[stem], outputs[stem],
-                                   is_sample=i < sample_count)
-    flash(request, f"테스트케이스 {len(pairs)}개를 추가했습니다." + (f" (기존 {len(old)}개 삭제)" if replace else ""),
-          "success")
+            testcases.add_testcase(conn, problem_id, inputs[stem], outputs[stem], is_sample=i < sample_count)
+    flash(
+        request,
+        f"테스트케이스 {len(pairs)}개를 추가했습니다." + (f" (기존 {len(old)}개 삭제)" if replace else ""),
+        "success",
+    )
     return RedirectResponse(f"/admin/problems/{problem_id}/testcases", status_code=303)
 
 
-def _get_testcase(conn: sqlite3.Connection, testcase_id: int) -> sqlite3.Row:
-    t = conn.execute("SELECT * FROM testcases WHERE id = ?", (testcase_id,)).fetchone()
+def _get_testcase(conn: Session, testcase_id: int) -> Testcase:
+    t = conn.get(Testcase, testcase_id)
     if t is None:
         raise HTTPException(404, "테스트케이스를 찾을 수 없습니다.")
     return t
 
 
 @router.post("/testcases/{testcase_id}/delete")
-def delete_testcase(request: Request, testcase_id: int, conn: sqlite3.Connection = Depends(get_db)):
+def delete_testcase(request: Request, testcase_id: int, conn: Session = Depends(get_db)):
     require_admin(request, conn)
     t = _get_testcase(conn, testcase_id)
+    pid = t.problem_id
     with transaction(conn):
         testcases.delete_testcase(conn, t)
     flash(request, f"테스트케이스 #{testcase_id} 를 삭제했습니다.", "success")
-    return RedirectResponse(f"/admin/problems/{t['problem_id']}/testcases", status_code=303)
+    return RedirectResponse(f"/admin/problems/{pid}/testcases", status_code=303)
 
 
 @router.post("/testcases/{testcase_id}/toggle-sample")
-def toggle_sample(request: Request, testcase_id: int, conn: sqlite3.Connection = Depends(get_db)):
-    require_admin(request, conn)
-    t = _get_testcase(conn, testcase_id)
-    conn.execute("UPDATE testcases SET is_sample = 1 - is_sample WHERE id = ?", (testcase_id,))
-    return RedirectResponse(f"/admin/problems/{t['problem_id']}/testcases", status_code=303)
-
-
-@router.post("/testcases/{testcase_id}/move")
-def move_testcase(request: Request, testcase_id: int, direction: str = Form(...),
-                  conn: sqlite3.Connection = Depends(get_db)):
+def toggle_sample(request: Request, testcase_id: int, conn: Session = Depends(get_db)):
     require_admin(request, conn)
     t = _get_testcase(conn, testcase_id)
     with transaction(conn):
-        rows = conn.execute("SELECT id FROM testcases WHERE problem_id = ? ORDER BY rank, id",
-                            (t["problem_id"],)).fetchall()
-        ids = [r["id"] for r in rows]
+        t.is_sample = 0 if t.is_sample else 1
+    return RedirectResponse(f"/admin/problems/{t.problem_id}/testcases", status_code=303)
+
+
+@router.post("/testcases/{testcase_id}/move")
+def move_testcase(
+    request: Request,
+    testcase_id: int,
+    direction: str = Form(...),
+    conn: Session = Depends(get_db),
+):
+    require_admin(request, conn)
+    t = _get_testcase(conn, testcase_id)
+    pid = t.problem_id
+    with transaction(conn):
+        rows = list(
+            conn.scalars(select(Testcase).where(Testcase.problem_id == pid).order_by(Testcase.rank, Testcase.id))
+        )
+        ids = [r.id for r in rows]
         i = ids.index(testcase_id)
         j = i - 1 if direction == "up" else i + 1
-        if 0 <= j < len(ids):
-            ids[i], ids[j] = ids[j], ids[i]
-        for rank, tid in enumerate(ids, 1):
-            conn.execute("UPDATE testcases SET rank = ? WHERE id = ?", (rank, tid))
-    return RedirectResponse(f"/admin/problems/{t['problem_id']}/testcases", status_code=303)
+        if 0 <= j < len(rows):
+            rows[i], rows[j] = rows[j], rows[i]
+        for rank, tc_obj in enumerate(rows, 1):
+            tc_obj.rank = rank
+    return RedirectResponse(f"/admin/problems/{pid}/testcases", status_code=303)
 
 
 @router.get("/testcases/{testcase_id}/{kind}")
-def download_testcase(request: Request, testcase_id: int, kind: str, conn: sqlite3.Connection = Depends(get_db)):
+def download_testcase(request: Request, testcase_id: int, kind: str, conn: Session = Depends(get_db)):
     require_admin(request, conn)
     if kind not in ("input", "output"):
         raise HTTPException(404)
     t = _get_testcase(conn, testcase_id)
-    data = testcases.read(t["problem_id"], t["id"], kind)
+    data = testcases.read(t.problem_id, t.id, kind)
     ext = "in" if kind == "input" else "out"
-    return Response(data, media_type="text/plain; charset=utf-8",
-                    headers={"Content-Disposition": f'inline; filename="{t["problem_id"]}-{t["rank"]}.{ext}"'})
+    return Response(
+        data,
+        media_type="text/plain; charset=utf-8",
+        headers={"Content-Disposition": f'inline; filename="{t.problem_id}-{t.rank}.{ext}"'},
+    )
 
 
 # --------------------------------------------------------------------------- users / judgehosts
 
 
 @router.get("/users")
-def users(request: Request, conn: sqlite3.Connection = Depends(get_db)):
+def users(request: Request, conn: Session = Depends(get_db)):
     require_admin(request, conn)
+    submit_cnt_sq = (
+        select(func.count(Submission.id))
+        .where(Submission.user_id == User.id)
+        .correlate(User)
+        .scalar_subquery()
+    )
+    solved_sq = (
+        select(func.count(distinct(Submission.problem_id)))
+        .where(Submission.user_id == User.id, Submission.result == "AC")
+        .correlate(User)
+        .scalar_subquery()
+    )
     rows = conn.execute(
-        "SELECT u.id, u.username, u.is_admin, u.created_at,"
-        " (SELECT COUNT(*) FROM submissions s WHERE s.user_id = u.id) AS submit_count,"
-        " (SELECT COUNT(DISTINCT problem_id) FROM submissions s WHERE s.user_id = u.id AND s.result = 'AC') AS solved"
-        " FROM users u ORDER BY u.id"
-    ).fetchall()
+        select(
+            User.id,
+            User.username,
+            User.is_admin,
+            User.created_at,
+            submit_cnt_sq.label("submit_count"),
+            solved_sq.label("solved"),
+        ).order_by(User.id)
+    ).mappings().all()
     return render(request, conn, "admin/users.html", users=rows)
 
 
 @router.post("/users/{user_id}/toggle-admin")
-def toggle_admin(request: Request, user_id: int, conn: sqlite3.Connection = Depends(get_db)):
+def toggle_admin(request: Request, user_id: int, conn: Session = Depends(get_db)):
     me = require_admin(request, conn)
     if me["id"] == user_id:
         flash(request, "자기 자신의 관리자 권한은 변경할 수 없습니다.", "error")
     else:
-        conn.execute("UPDATE users SET is_admin = 1 - is_admin WHERE id = ?", (user_id,))
+        with transaction(conn):
+            u = conn.get(User, user_id)
+            if u is not None:
+                u.is_admin = 0 if u.is_admin else 1
     return RedirectResponse("/admin/users", status_code=303)
 
 
 @router.post("/judgehosts/{hostname}/toggle")
-def toggle_judgehost(request: Request, hostname: str, conn: sqlite3.Connection = Depends(get_db)):
+def toggle_judgehost(request: Request, hostname: str, conn: Session = Depends(get_db)):
     require_admin(request, conn)
-    conn.execute("UPDATE judgehosts SET active = 1 - active WHERE hostname = ?", (hostname,))
+    with transaction(conn):
+        jh = conn.get(Judgehost, hostname)
+        if jh is not None:
+            jh.active = 0 if jh.active else 1
     return RedirectResponse("/admin", status_code=303)
 
 
 @router.post("/rejudge-errors")
-def rejudge_errors(request: Request, conn: sqlite3.Connection = Depends(get_db)):
+def rejudge_errors(request: Request, conn: Session = Depends(get_db)):
     require_admin(request, conn)
-    n = judging.rejudge_submissions(conn, "result = 'IE'", ())
+    n = judging.rejudge_submissions(conn, Submission.result == "IE")
     flash(request, f"채점 오류 제출 {n}개를 재채점합니다.", "success")
     return RedirectResponse("/admin", status_code=303)
 
 
 @router.post("/requeue-judging")
-def requeue_judging(request: Request, conn: sqlite3.Connection = Depends(get_db)):
+def requeue_judging(request: Request, conn: Session = Depends(get_db)):
     require_admin(request, conn)
-    n = judging.rejudge_submissions(conn, "result = 'JG'", ())
+    n = judging.rejudge_submissions(conn, Submission.result == "JG")
     flash(request, f"채점 중(JG) 상태 제출 {n}개를 대기열(PD)로 되돌렸습니다.", "success")
     return RedirectResponse("/admin", status_code=303)

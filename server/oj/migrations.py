@@ -1,12 +1,15 @@
-"""Versioned, idempotent SQLite migrations and built-in seed data."""
+"""Versioned, idempotent SQLite migrations and built-in seed data (SQLAlchemy 2.0)."""
 
 from __future__ import annotations
 
 import logging
-import sqlite3
 from collections.abc import Callable
 
+from sqlalchemy import select, text, update
+from sqlalchemy.orm import Session
+
 from . import testcases
+from .models import Base, Problem, SchemaMigration
 
 log = logging.getLogger("oj.migrations")
 
@@ -69,121 +72,129 @@ SPECIAL_JUDGE_SAMPLE_PROBLEM = {
     ),
 }
 
-SCHEMA_MIGRATIONS_SQL = """
-CREATE TABLE IF NOT EXISTS schema_migrations (
-    version    TEXT PRIMARY KEY,
-    name       TEXT NOT NULL,
-    applied_at TEXT NOT NULL
-);
-"""
+
+def _table_columns(session: Session, table: str) -> set[str]:
+    rows = session.execute(text(f"PRAGMA table_info({table})")).mappings().all()
+    return {str(r["name"]) for r in rows}
 
 
-def _table_columns(conn: sqlite3.Connection, table: str) -> set[str]:
-    return {r["name"] for r in conn.execute(f"PRAGMA table_info({table})")}
-
-
-def _m001_user_profile_columns(conn: sqlite3.Connection) -> None:
-    cols = _table_columns(conn, "users")
+def _m001_user_profile_columns(session: Session) -> None:
+    cols = _table_columns(session, "users")
     if "email" not in cols:
-        conn.execute("ALTER TABLE users ADD COLUMN email TEXT NOT NULL DEFAULT ''")
+        session.execute(text("ALTER TABLE users ADD COLUMN email TEXT NOT NULL DEFAULT ''"))
     if "bio" not in cols:
-        conn.execute("ALTER TABLE users ADD COLUMN bio TEXT NOT NULL DEFAULT ''")
+        session.execute(text("ALTER TABLE users ADD COLUMN bio TEXT NOT NULL DEFAULT ''"))
 
 
-def _m002_problem_category_and_special_judge(conn: sqlite3.Connection) -> None:
-    cols = _table_columns(conn, "problems")
+def _m002_problem_category_and_special_judge(session: Session) -> None:
+    cols = _table_columns(session, "problems")
     if "category" not in cols:
-        conn.execute("ALTER TABLE problems ADD COLUMN category TEXT NOT NULL DEFAULT 'OFFICIAL'")
+        session.execute(text("ALTER TABLE problems ADD COLUMN category TEXT NOT NULL DEFAULT 'OFFICIAL'"))
     if "is_special_judge" not in cols:
-        conn.execute("ALTER TABLE problems ADD COLUMN is_special_judge INTEGER NOT NULL DEFAULT 0")
+        session.execute(text("ALTER TABLE problems ADD COLUMN is_special_judge INTEGER NOT NULL DEFAULT 0"))
     if "validator_lang" not in cols:
-        conn.execute("ALTER TABLE problems ADD COLUMN validator_lang TEXT NOT NULL DEFAULT 'python3'")
+        session.execute(text("ALTER TABLE problems ADD COLUMN validator_lang TEXT NOT NULL DEFAULT 'python3'"))
     if "validator_code" not in cols:
-        conn.execute("ALTER TABLE problems ADD COLUMN validator_code TEXT NOT NULL DEFAULT ''")
+        session.execute(text("ALTER TABLE problems ADD COLUMN validator_code TEXT NOT NULL DEFAULT ''"))
     if "validator_filename" not in cols:
-        conn.execute("ALTER TABLE problems ADD COLUMN validator_filename TEXT NOT NULL DEFAULT ''")
+        session.execute(text("ALTER TABLE problems ADD COLUMN validator_filename TEXT NOT NULL DEFAULT ''"))
 
-    conn.execute(
-        "UPDATE problems SET category = 'OFFICIAL' WHERE category IS NULL OR category NOT IN ('OFFICIAL', 'UNOFFICIAL')"
+    session.execute(
+        update(Problem)
+        .where((Problem.category.is_(None)) | (~Problem.category.in_(("OFFICIAL", "UNOFFICIAL"))))
+        .values(category="OFFICIAL")
     )
-    conn.execute("CREATE INDEX IF NOT EXISTS idx_problems_category ON problems(category)")
+    session.execute(text("CREATE INDEX IF NOT EXISTS idx_problems_category ON problems(category)"))
 
 
-def _m003_seed_special_judge_sample(conn: sqlite3.Connection) -> None:
+def _m003_seed_special_judge_sample(session: Session) -> None:
     from .db import next_problem_id, now
 
-    existing = conn.execute(
-        "SELECT id FROM problems WHERE title = ? AND is_special_judge = 1 LIMIT 1",
-        (SPECIAL_JUDGE_SAMPLE_TITLE,),
-    ).fetchone()
-    if existing is not None:
-        log.info("special judge sample problem already exists (id=%s), skipping seed", existing["id"])
+    existing_id = session.scalar(
+        select(Problem.id)
+        .where(Problem.title == SPECIAL_JUDGE_SAMPLE_TITLE, Problem.is_special_judge == 1)
+        .limit(1)
+    )
+    if existing_id is not None:
+        log.info("special judge sample problem already exists (id=%s), skipping seed", existing_id)
         return
 
-    pid = next_problem_id(conn)
+    pid = next_problem_id(session)
     ts = now()
     p = SPECIAL_JUDGE_SAMPLE_PROBLEM
-    conn.execute(
-        "INSERT INTO problems (id, title, source, description, input_spec, output_spec, hint,"
-        " time_limit_ms, memory_limit_mb, is_public, category, is_special_judge,"
-        " validator_lang, validator_code, validator_filename, created_at, updated_at)"
-        " VALUES (?, ?, ?, ?, ?, ?, ?, 1000, 128, 1, 'UNOFFICIAL', 1, 'python3', ?, 'validator.py', ?, ?)",
-        (
-            pid,
-            p["title"],
-            p["source"],
-            p["description"],
-            p["input_spec"],
-            p["output_spec"],
-            p["hint"],
-            SPECIAL_JUDGE_SAMPLE_VALIDATOR,
-            ts,
-            ts,
-        ),
+    session.add(
+        Problem(
+            id=pid,
+            title=p["title"],
+            source=p["source"],
+            description=p["description"],
+            input_spec=p["input_spec"],
+            output_spec=p["output_spec"],
+            hint=p["hint"],
+            time_limit_ms=1000,
+            memory_limit_mb=128,
+            is_public=1,
+            category="UNOFFICIAL",
+            is_special_judge=1,
+            validator_lang="python3",
+            validator_code=SPECIAL_JUDGE_SAMPLE_VALIDATOR,
+            validator_filename="validator.py",
+            created_at=ts,
+            updated_at=ts,
+        )
     )
-    testcases.add_testcase(conn, pid, b"", b"Hello, OJOJ!\n", is_sample=True)
+    session.flush()
+    testcases.add_testcase(session, pid, b"", b"Hello, OJOJ!\n", is_sample=True)
     log.info("seeded default special judge problem #%s (%s)", pid, p["title"])
 
 
-def _m004_problem_validator_files(conn: sqlite3.Connection) -> None:
-    cols = _table_columns(conn, "problems")
+def _m004_problem_validator_files(session: Session) -> None:
+    cols = _table_columns(session, "problems")
     if "validator_files_json" not in cols:
-        conn.execute("ALTER TABLE problems ADD COLUMN validator_files_json TEXT NOT NULL DEFAULT ''")
+        session.execute(text("ALTER TABLE problems ADD COLUMN validator_files_json TEXT NOT NULL DEFAULT ''"))
 
 
-def _m005_problem_pass_limit(conn: sqlite3.Connection) -> None:
-    cols = _table_columns(conn, "problems")
+def _m005_problem_pass_limit(session: Session) -> None:
+    cols = _table_columns(session, "problems")
     if "pass_limit" not in cols:
-        conn.execute("ALTER TABLE problems ADD COLUMN pass_limit INTEGER NOT NULL DEFAULT 1")
+        session.execute(text("ALTER TABLE problems ADD COLUMN pass_limit INTEGER NOT NULL DEFAULT 1"))
 
 
-def _m006_problem_interactive(conn: sqlite3.Connection) -> None:
-    cols = _table_columns(conn, "problems")
+def _m006_problem_interactive(session: Session) -> None:
+    cols = _table_columns(session, "problems")
     if "is_interactive" not in cols:
-        conn.execute("ALTER TABLE problems ADD COLUMN is_interactive INTEGER NOT NULL DEFAULT 0")
+        session.execute(text("ALTER TABLE problems ADD COLUMN is_interactive INTEGER NOT NULL DEFAULT 0"))
 
 
-def _m007_problem_statement_pdf(conn: sqlite3.Connection) -> None:
-    cols = _table_columns(conn, "problems")
+def _m007_problem_statement_pdf(session: Session) -> None:
+    cols = _table_columns(session, "problems")
     if "statement_pdf" not in cols:
-        conn.execute("ALTER TABLE problems ADD COLUMN statement_pdf TEXT NOT NULL DEFAULT ''")
+        session.execute(text("ALTER TABLE problems ADD COLUMN statement_pdf TEXT NOT NULL DEFAULT ''"))
     if "prefer_pdf" not in cols:
-        conn.execute("ALTER TABLE problems ADD COLUMN prefer_pdf INTEGER NOT NULL DEFAULT 0")
+        session.execute(text("ALTER TABLE problems ADD COLUMN prefer_pdf INTEGER NOT NULL DEFAULT 0"))
 
 
-def _m008_problem_author(conn: sqlite3.Connection) -> None:
-    cols = _table_columns(conn, "problems")
+def _m008_problem_author(session: Session) -> None:
+    cols = _table_columns(session, "problems")
     if "author" not in cols:
-        conn.execute("ALTER TABLE problems ADD COLUMN author TEXT NOT NULL DEFAULT ''")
+        session.execute(text("ALTER TABLE problems ADD COLUMN author TEXT NOT NULL DEFAULT ''"))
 
 
-def _m009_problem_is_preparing(conn: sqlite3.Connection) -> None:
-    cols = _table_columns(conn, "problems")
+def _m009_problem_is_preparing(session: Session) -> None:
+    cols = _table_columns(session, "problems")
     if "is_preparing" not in cols:
-        conn.execute("ALTER TABLE problems ADD COLUMN is_preparing INTEGER NOT NULL DEFAULT 0")
+        session.execute(text("ALTER TABLE problems ADD COLUMN is_preparing INTEGER NOT NULL DEFAULT 0"))
 
 
-MIGRATIONS: list[tuple[str, str, Callable[[sqlite3.Connection], None]]] = [
+def _m010_board_posts(session: Session) -> None:
+    bind = session.get_bind()
+    Base.metadata.create_all(
+        bind=bind,
+        tables=[Base.metadata.tables["board_posts"], Base.metadata.tables["board_post_likes"]],
+    )
+
+
+MIGRATIONS: list[tuple[str, str, Callable[[Session], None]]] = [
     ("001", "user_profile_columns", _m001_user_profile_columns),
     ("002", "problem_category_and_special_judge", _m002_problem_category_and_special_judge),
     ("003", "seed_special_judge_sample", _m003_seed_special_judge_sample),
@@ -193,30 +204,27 @@ MIGRATIONS: list[tuple[str, str, Callable[[sqlite3.Connection], None]]] = [
     ("007", "problem_statement_pdf", _m007_problem_statement_pdf),
     ("008", "problem_author", _m008_problem_author),
     ("009", "problem_is_preparing", _m009_problem_is_preparing),
+    ("010", "board_posts", _m010_board_posts),
 ]
 
 
-def run_migrations(conn: sqlite3.Connection) -> list[str]:
+def run_migrations(session: Session) -> list[str]:
     """Apply all pending migrations atomically. Returns applied version list."""
     from .db import now, transaction
 
-    conn.executescript(SCHEMA_MIGRATIONS_SQL)
-    applied = {r["version"] for r in conn.execute("SELECT version FROM schema_migrations")}
+    Base.metadata.create_all(bind=session.get_bind(), tables=[SchemaMigration.__table__])
+    applied = set(session.scalars(select(SchemaMigration.version)))
     newly_applied: list[str] = []
 
     for version, name, fn in MIGRATIONS:
         if version in applied:
             continue
         log.info("applying migration %s_%s ...", version, name)
-        with transaction(conn):
-            # Re-check inside exclusive transaction to stay safe under concurrent startups
-            if conn.execute("SELECT 1 FROM schema_migrations WHERE version = ?", (version,)).fetchone():
+        with transaction(session):
+            if session.get(SchemaMigration, version) is not None:
                 continue
-            fn(conn)
-            conn.execute(
-                "INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)",
-                (version, name, now()),
-            )
+            fn(session)
+            session.add(SchemaMigration(version=version, name=name, applied_at=now()))
         newly_applied.append(f"{version}_{name}")
         log.info("applied migration %s_%s", version, name)
 

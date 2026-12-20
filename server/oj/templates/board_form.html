@@ -1,0 +1,48 @@
+{% extends "base.html" %}
+{% block title %}{{ "게시글 수정" if mode == "edit" else "새 게시글 작성" }} - {{ board_info.label }} - {{ site_name }}{% endblock %}
+{% block content %}
+<div class="page-head">
+  <h1>{{ board_info.label }} · {{ "게시글 수정" if mode == "edit" else "글쓰기" }}</h1>
+  <div class="actions">
+    <a class="btn" href="{{ '/board/' ~ post.id if mode == 'edit' else '/board' }}">취소</a>
+  </div>
+</div>
+
+{% if error %}
+  <div class="flash flash-error">{{ error }}</div>
+{% endif %}
+
+<form method="post" action="{{ '/board/' ~ post.id ~ '/edit' if mode == 'edit' else '/board/new' }}" class="form board-form">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  {% if mode == "create" %}
+    <input type="hidden" name="board" value="{{ board_code }}">
+  {% endif %}
+
+  <label>
+    <span>제목</span>
+    <input type="text" name="title" value="{{ form_data.title }}" maxlength="120" required placeholder="게시글 제목을 입력하세요">
+  </label>
+
+  <label>
+    <span>문제 번호 <span class="muted small">(선택)</span></span>
+    <input type="text" name="problem_id" value="{{ form_data.problem_id }}" inputmode="numeric" pattern="[0-9]*" placeholder="예: 1000">
+  </label>
+
+  <label>
+    <span>본문</span>
+    <textarea name="content" rows="14" required placeholder="내용을 입력하세요...">{{ form_data.content }}</textarea>
+  </label>
+
+  {% if can_pin %}
+  <label class="checkbox-label">
+    <input type="checkbox" name="is_pinned" value="1" {% if form_data.is_pinned %}checked{% endif %}>
+    <span>상단 고정 (관리자)</span>
+  </label>
+  {% endif %}
+
+  <div class="actions">
+    <button type="submit" class="btn btn-primary">{{ "저장" if mode == "edit" else "등록" }}</button>
+    <a class="btn" href="{{ '/board/' ~ post.id if mode == 'edit' else '/board' }}">취소</a>
+  </div>
+</form>
+{% endblock %}

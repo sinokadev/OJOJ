@@ -1,0 +1,74 @@
+{% extends "base.html" %}
+{% from "_macros.html" import pagination, problem_link with context %}
+{% block title %}{{ board_info.label }} - {{ site_name }}{% endblock %}
+{% block content %}
+<div class="page-head">
+  <h1>{{ board_info.label }}</h1>
+  <div class="actions">
+    <form method="get" action="/board" class="search">
+      <input type="text" name="problem_id" value="{{ problem_id }}" placeholder="문제 번호" class="board-pid-input">
+      <input type="text" name="q" value="{{ q }}" placeholder="제목, 본문, 작성자 검색">
+      <button type="submit">검색</button>
+    </form>
+    {% if user %}
+      <a class="btn btn-primary" href="/board/new{% if problem_id %}?problem_id={{ problem_id }}{% endif %}">글쓰기</a>
+    {% else %}
+      <a class="btn btn-primary" href="/login?next=/board/new">글쓰기</a>
+    {% endif %}
+  </div>
+</div>
+
+{% if filter_problem %}
+<div class="board-filter-banner">
+  <span>
+    문제 필터:
+    {{ problem_link(filter_problem.id, filter_problem.id ~ '번 · ' ~ filter_problem.title) }}
+  </span>
+  <a class="btn small" href="/board{% if q %}?q={{ q | urlencode }}{% endif %}">필터 해제</a>
+</div>
+{% endif %}
+
+<table class="table board-table">
+  <thead>
+    <tr>
+      <th class="num" style="width:72px">번호</th>
+      <th style="width:110px">문제</th>
+      <th>제목</th>
+      <th style="width:140px">작성자</th>
+      <th class="num" style="width:80px">좋아요</th>
+      <th style="width:160px">작성일</th>
+    </tr>
+  </thead>
+  <tbody>
+  {% for post in posts %}
+    <tr class="{% if post.is_pinned %}board-row-pinned{% endif %}">
+      <td class="num">
+        {% if post.is_pinned %}
+          <span class="tag tag-pin">고정</span>
+        {% else %}
+          <span class="muted">{{ post.id }}</span>
+        {% endif %}
+      </td>
+      <td>
+        {% if post.problem_id %}
+          {{ problem_link(post.problem_id, '#' ~ post.problem_id, title=post.problem_title) }}
+        {% else %}
+          <span class="muted">-</span>
+        {% endif %}
+      </td>
+      <td>
+        <a class="board-title-link" href="/board/{{ post.id }}">{{ post.title }}</a>
+      </td>
+      <td><a href="/users/{{ post.username }}">{{ post.username }}</a></td>
+      <td class="num">
+        <span class="board-like-count {% if post.like_count > 0 %}has-likes{% endif %}">♥ {{ post.like_count }}</span>
+      </td>
+      <td class="muted small">{{ post.created_at }}</td>
+    </tr>
+  {% else %}
+    <tr><td colspan="6" class="empty">게시글이 없습니다.</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+{{ pagination(pg, "/board", query) }}
+{% endblock %}

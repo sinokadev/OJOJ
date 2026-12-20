@@ -1,126 +1,28 @@
-"""SQLite access, schema and seed data."""
+"""SQLAlchemy 2.0 engine, session management, schema initialization, and seed data."""
 
 from __future__ import annotations
 
 import logging
-import sqlite3
+import threading
 import time
+from collections.abc import Generator
 from contextlib import contextmanager
 from datetime import date, datetime
+from pathlib import Path
+
+from sqlalchemy import Engine, create_engine, event, func, select, text
+from sqlalchemy.exc import OperationalError
+from sqlalchemy.orm import Session, sessionmaker
 
 from . import config
+from .models import Base, Problem
 
 log = logging.getLogger("oj.db")
 
-SCHEMA = """
-CREATE TABLE IF NOT EXISTS users (
-    id            INTEGER PRIMARY KEY AUTOINCREMENT,
-    username      TEXT NOT NULL UNIQUE COLLATE NOCASE,
-    password_hash TEXT NOT NULL,
-    is_admin      INTEGER NOT NULL DEFAULT 0,
-    email         TEXT NOT NULL DEFAULT '',
-    bio           TEXT NOT NULL DEFAULT '',
-    created_at    TEXT NOT NULL
-);
-
-CREATE TABLE IF NOT EXISTS problems (
-    id                 INTEGER PRIMARY KEY,
-    title              TEXT NOT NULL,
-    source             TEXT NOT NULL DEFAULT '',
-    author             TEXT NOT NULL DEFAULT '',
-    description        TEXT NOT NULL DEFAULT '',
-    input_spec         TEXT NOT NULL DEFAULT '',
-    output_spec        TEXT NOT NULL DEFAULT '',
-    hint               TEXT NOT NULL DEFAULT '',
-    time_limit_ms      INTEGER NOT NULL DEFAULT 1000,
-    memory_limit_mb    INTEGER NOT NULL DEFAULT 256,
-    is_public          INTEGER NOT NULL DEFAULT 1,
-    is_preparing       INTEGER NOT NULL DEFAULT 0,
-    category           TEXT NOT NULL DEFAULT 'OFFICIAL',
-    is_special_judge   INTEGER NOT NULL DEFAULT 0,
-    is_interactive     INTEGER NOT NULL DEFAULT 0,
-    pass_limit         INTEGER NOT NULL DEFAULT 1,
-    validator_lang       TEXT NOT NULL DEFAULT 'python3',
-    validator_code       TEXT NOT NULL DEFAULT '',
-    validator_filename   TEXT NOT NULL DEFAULT '',
-    validator_files_json TEXT NOT NULL DEFAULT '',
-    statement_pdf        TEXT NOT NULL DEFAULT '',
-    prefer_pdf           INTEGER NOT NULL DEFAULT 0,
-    created_at           TEXT NOT NULL,
-    updated_at         TEXT NOT NULL
-);
-
-CREATE TABLE IF NOT EXISTS testcases (
-    id          INTEGER PRIMARY KEY AUTOINCREMENT,
-    problem_id  INTEGER NOT NULL REFERENCES problems(id) ON DELETE CASCADE,
-    rank        INTEGER NOT NULL,
-    is_sample   INTEGER NOT NULL DEFAULT 0,
-    md5_input   TEXT NOT NULL,
-    md5_output  TEXT NOT NULL,
-    input_size  INTEGER NOT NULL DEFAULT 0,
-    output_size INTEGER NOT NULL DEFAULT 0,
-    created_at  TEXT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_testcases_problem ON testcases(problem_id, rank);
-
-CREATE TABLE IF NOT EXISTS submissions (
-    id           INTEGER PRIMARY KEY AUTOINCREMENT,
-    problem_id   INTEGER NOT NULL REFERENCES problems(id) ON DELETE CASCADE,
-    user_id      INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    language     TEXT NOT NULL,
-    source       TEXT NOT NULL,
-    code_length  INTEGER NOT NULL,
-    result       TEXT NOT NULL DEFAULT 'PD',
-    time_ms      INTEGER,
-    memory_kb    INTEGER,
-    submitted_at TEXT NOT NULL,
-    judged_at    TEXT
-);
-CREATE INDEX IF NOT EXISTS idx_submissions_problem ON submissions(problem_id);
-CREATE INDEX IF NOT EXISTS idx_submissions_user ON submissions(user_id);
-CREATE INDEX IF NOT EXISTS idx_submissions_result ON submissions(result);
-
-CREATE TABLE IF NOT EXISTS judgings (
-    id              INTEGER PRIMARY KEY AUTOINCREMENT,
-    submission_id   INTEGER NOT NULL REFERENCES submissions(id) ON DELETE CASCADE,
-    judgehost       TEXT NOT NULL,
-    started_at      TEXT NOT NULL,
-    ended_at        TEXT,
-    result          TEXT,
-    compile_success INTEGER,
-    output_compile  TEXT,
-    valid           INTEGER NOT NULL DEFAULT 1,
-    error           TEXT
-);
-CREATE INDEX IF NOT EXISTS idx_judgings_submission ON judgings(submission_id);
-
-CREATE TABLE IF NOT EXISTS judging_runs (
-    id            INTEGER PRIMARY KEY AUTOINCREMENT,
-    judging_id    INTEGER NOT NULL REFERENCES judgings(id) ON DELETE CASCADE,
-    testcase_id   INTEGER NOT NULL,
-    runresult     TEXT NOT NULL,
-    runtime       REAL,
-    memory_kb     INTEGER,
-    output_error  TEXT,
-    output_system TEXT,
-    output_diff   TEXT,
-    created_at    TEXT NOT NULL,
-    UNIQUE (judging_id, testcase_id)
-);
-
-CREATE TABLE IF NOT EXISTS judgehosts (
-    hostname TEXT PRIMARY KEY,
-    active   INTEGER NOT NULL DEFAULT 1,
-    polltime TEXT
-);
-
-CREATE TABLE IF NOT EXISTS judgetasks (
-    id          INTEGER PRIMARY KEY AUTOINCREMENT,
-    judging_id  INTEGER NOT NULL REFERENCES judgings(id) ON DELETE CASCADE,
-    testcase_id INTEGER NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_judgetasks_judging ON judgetasks(judging_id);
-"""
+_engine_lock = threading.Lock()
+_cached_db_path: Path | None = None
+_cached_engine: Engine | None = None
+_cached_session_factory: sessionmaker[Session] | None = None
 
 
 def now() -> str:
@@ -131,41 +33,100 @@ def today() -> date:
     return datetime.now(config.get_tz()).date()
 
 
-def connect() -> sqlite3.Connection:
-    conn = sqlite3.connect(config.DB_PATH, timeout=30, isolation_level=None, check_same_thread=False)
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA foreign_keys = ON")
-    conn.execute("PRAGMA busy_timeout = 30000")
-    return conn
-
-
-def get_db():
-    """FastAPI dependency."""
-    conn = connect()
+def _configure_sqlite_connection(dbapi_connection, _connection_record) -> None:
+    cursor = dbapi_connection.cursor()
     try:
-        yield conn
+        cursor.execute("PRAGMA foreign_keys = ON")
+        cursor.execute("PRAGMA busy_timeout = 30000")
     finally:
-        conn.close()
+        cursor.close()
+
+
+def _ensure_engine() -> tuple[Engine, sessionmaker[Session]]:
+    global _cached_db_path, _cached_engine, _cached_session_factory
+    target_path = Path(config.DB_PATH).resolve()
+    with _engine_lock:
+        if _cached_engine is not None and _cached_db_path == target_path and _cached_session_factory is not None:
+            return _cached_engine, _cached_session_factory
+        if _cached_engine is not None:
+            _cached_engine.dispose()
+        target_path.parent.mkdir(parents=True, exist_ok=True)
+        eng = create_engine(
+            f"sqlite:///{target_path}",
+            connect_args={"timeout": 30, "check_same_thread": False},
+            future=True,
+        )
+        event.listen(eng, "connect", _configure_sqlite_connection)
+        factory = sessionmaker(
+            bind=eng,
+            autoflush=True,
+            autocommit=False,
+            expire_on_commit=False,
+        )
+        _cached_db_path = target_path
+        _cached_engine = eng
+        _cached_session_factory = factory
+        return eng, factory
+
+
+def get_engine() -> Engine:
+    eng, _ = _ensure_engine()
+    return eng
+
+
+def reset_engine() -> None:
+    """Dispose the cached SQLAlchemy engine (useful in tests or clean shutdown)."""
+    global _cached_db_path, _cached_engine, _cached_session_factory
+    with _engine_lock:
+        if _cached_engine is not None:
+            _cached_engine.dispose()
+        _cached_db_path = None
+        _cached_engine = None
+        _cached_session_factory = None
+
+
+def open_session() -> Session:
+    """Open a new SQLAlchemy ORM Session bound to the current database."""
+    _, factory = _ensure_engine()
+    return factory()
+
+
+def get_db() -> Generator[Session, None, None]:
+    """FastAPI dependency yielding a SQLAlchemy ORM Session."""
+    session = open_session()
+    try:
+        yield session
+    finally:
+        session.close()
 
 
 @contextmanager
-def transaction(conn: sqlite3.Connection):
-    conn.execute("BEGIN IMMEDIATE")
+def transaction(session: Session):
+    """Atomic transaction context manager supporting both top-level and nested blocks."""
+    depth = int(session.info.get("_tx_depth", 0))
+    session.info["_tx_depth"] = depth + 1
     try:
-        yield conn
-    except BaseException:
-        conn.execute("ROLLBACK")
-        raise
-    else:
-        conn.execute("COMMIT")
+        if depth > 0:
+            with session.begin_nested():
+                yield session
+        else:
+            try:
+                yield session
+                session.commit()
+            except BaseException:
+                session.rollback()
+                raise
+    finally:
+        if depth == 0:
+            session.info.pop("_tx_depth", None)
+        else:
+            session.info["_tx_depth"] = depth
 
 
-def next_problem_id(conn: sqlite3.Connection) -> int:
+def next_problem_id(session: Session) -> int:
     """Return the smallest unused problem ID >= config.FIRST_PROBLEM_ID."""
     candidate = config.FIRST_PROBLEM_ID
-    cur = conn.execute("SELECT id FROM problems WHERE id >= ? ORDER BY id", (candidate,))
-    for row in cur:
-        pid = row[0]
+    for pid in session.scalars(select(Problem.id).where(Problem.id >= candidate).order_by(Problem.id)):
         if pid == candidate:
             candidate += 1
         elif pid > candidate:
@@ -195,36 +156,49 @@ SAMPLE_TESTS = [
 
 
 def init_db(retries: int = 10, base_delay: float = 0.5) -> list[str]:
-    """Initialize SQLite schema, seed initial data, and run all pending migrations.
-
-    Retries transient SQLite readiness/lock errors, and raises clearly on failure.
-    """
+    """Initialize SQLite schema via SQLAlchemy ORM, seed initial data, and run migrations."""
     from . import migrations, testcases  # local imports to avoid cycles
 
     last_err: Exception | None = None
     for attempt in range(1, retries + 1):
-        conn: sqlite3.Connection | None = None
+        session: Session | None = None
         try:
             config.ensure_data_dir()
-            conn = connect()
-            conn.execute("PRAGMA journal_mode = WAL")
-            conn.executescript(SCHEMA)
-            if conn.execute("SELECT COUNT(*) FROM problems").fetchone()[0] == 0:
+            engine = get_engine()
+            with engine.connect() as conn:
+                conn.execute(text("PRAGMA journal_mode = WAL"))
+                conn.commit()
+            Base.metadata.create_all(bind=engine)
+
+            session = open_session()
+            if (session.scalar(select(func.count(Problem.id))) or 0) == 0:
                 ts = now()
-                with transaction(conn):
-                    if conn.execute("SELECT COUNT(*) FROM problems").fetchone()[0] == 0:
+                with transaction(session):
+                    if (session.scalar(select(func.count(Problem.id))) or 0) == 0:
                         p = SAMPLE_PROBLEM
-                        conn.execute(
-                            "INSERT INTO problems (id, title, source, description, input_spec, output_spec, hint,"
-                            " time_limit_ms, memory_limit_mb, is_public, created_at, updated_at)"
-                            " VALUES (?, ?, ?, ?, ?, ?, ?, 1000, 128, 1, ?, ?)",
-                            (config.FIRST_PROBLEM_ID, p["title"], p["source"], p["description"], p["input_spec"],
-                             p["output_spec"], p["hint"], ts, ts),
+                        session.add(
+                            Problem(
+                                id=config.FIRST_PROBLEM_ID,
+                                title=p["title"],
+                                source=p["source"],
+                                description=p["description"],
+                                input_spec=p["input_spec"],
+                                output_spec=p["output_spec"],
+                                hint=p["hint"],
+                                time_limit_ms=1000,
+                                memory_limit_mb=128,
+                                is_public=1,
+                                created_at=ts,
+                                updated_at=ts,
+                            )
                         )
+                        session.flush()
                         for inp, out, sample in SAMPLE_TESTS:
-                            testcases.add_testcase(conn, config.FIRST_PROBLEM_ID, inp.encode(), out.encode(), sample)
-            return migrations.run_migrations(conn)
-        except sqlite3.OperationalError as e:
+                            testcases.add_testcase(
+                                session, config.FIRST_PROBLEM_ID, inp.encode(), out.encode(), sample
+                            )
+            return migrations.run_migrations(session)
+        except OperationalError as e:
             last_err = e
             if attempt >= retries:
                 break
@@ -232,8 +206,8 @@ def init_db(retries: int = 10, base_delay: float = 0.5) -> list[str]:
             log.warning("database not ready (attempt %d/%d): %s — retrying in %.1fs", attempt, retries, e, delay)
             time.sleep(delay)
         finally:
-            if conn is not None:
-                conn.close()
+            if session is not None:
+                session.close()
 
     log.error("database initialization/migration failed after %d attempts: %s", retries, last_err)
     assert last_err is not None

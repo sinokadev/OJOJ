@@ -23,6 +23,7 @@
       <a class="btn btn-primary" href="/problems/{{ p.id }}/submit">제출</a>
     {% endif %}
     <a class="btn" href="/submissions?problem_id={{ p.id }}">채점 현황</a>
+    <a class="btn" href="/board?problem_id={{ p.id }}">게시판</a>
     {% if has_pdf and not show_pdf %}
       <a class="btn" href="/problems/{{ p.id }}?view=pdf">PDF 지문</a>
     {% elif show_pdf and has_md %}

@@ -1,4 +1,4 @@
-"""DOMjudge judgehost compatible REST API (mounted at /api/v4 and /api)."""
+"""DOMjudge judgehost compatible REST API (mounted at /api/v4 and /api, SQLAlchemy 2.0 ORM)."""
 
 from __future__ import annotations
 
@@ -9,14 +9,17 @@ import json
 import logging
 import re
 import secrets
-import sqlite3
 
-from fastapi import APIRouter, Depends, HTTPException, Request, UploadFile
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse, Response
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
+from sqlalchemy import func, select, update
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+from sqlalchemy.orm import Session
 
 from .. import config, executables, judging, problem_package, ratelimit, testcases
 from ..db import get_db, now, transaction
+from ..models import Judgehost, JudgeTask, Judging, JudgingRun, Submission, Testcase
 
 log = logging.getLogger("oj.judgehost_api")
 
@@ -64,17 +67,17 @@ async def _form(request: Request) -> dict:
     return {k: v for k, v in form.items() if isinstance(v, str)}
 
 
-def _resolve_judging(conn: sqlite3.Connection, hostname: str, target_id: int) -> tuple[sqlite3.Row, int | None]:
+def _resolve_judging(conn: Session, hostname: str, target_id: int) -> tuple[Judging, int | None]:
     """Resolve either a DOMjudge 9.0 judgetaskid or a legacy judging_id."""
-    jt = conn.execute("SELECT judging_id, testcase_id FROM judgetasks WHERE id = ?", (target_id,)).fetchone()
+    jt = conn.get(JudgeTask, target_id)
     if jt is not None:
-        j = conn.execute("SELECT * FROM judgings WHERE id = ?", (jt["judging_id"],)).fetchone()
-        if j is not None and j["judgehost"] == hostname:
-            return j, jt["testcase_id"]
-    j = conn.execute("SELECT * FROM judgings WHERE id = ?", (target_id,)).fetchone()
+        j = conn.get(Judging, jt.judging_id)
+        if j is not None and j.judgehost == hostname:
+            return j, jt.testcase_id
+    j = conn.get(Judging, target_id)
     if j is None:
         raise HTTPException(404, f"judging/judgetask {target_id} not found")
-    if j["judgehost"] != hostname:
+    if j.judgehost != hostname:
         raise HTTPException(400, f"judging {target_id} is not assigned to {hostname}")
     return j, None
 
@@ -144,65 +147,80 @@ def languages():
 
 
 @router.get("/judgehosts")
-def list_judgehosts(conn: sqlite3.Connection = Depends(get_db)):
-    rows = conn.execute("SELECT hostname, active, polltime FROM judgehosts ORDER BY hostname").fetchall()
+def list_judgehosts(conn: Session = Depends(get_db)):
+    rows = conn.scalars(select(Judgehost).order_by(Judgehost.hostname)).all()
     return [
-        {"hostname": r["hostname"], "enabled": bool(r["active"]), "polltime": r["polltime"]}
+        {"hostname": r.hostname, "enabled": bool(r.active), "polltime": r.polltime}
         for r in rows
     ]
 
 
 @router.post("/judgehosts")
-async def register_judgehost(request: Request, conn: sqlite3.Connection = Depends(get_db)):
+async def register_judgehost(request: Request, conn: Session = Depends(get_db)):
     form = await _form(request)
     hostname = _validate_hostname(form.get("hostname", ""))
     returned = []
     with transaction(conn):
+        ts = now()
         conn.execute(
-            "INSERT INTO judgehosts (hostname, active, polltime) VALUES (?, 1, ?)"
-            " ON CONFLICT(hostname) DO UPDATE SET polltime = excluded.polltime",
-            (hostname, now()),
+            sqlite_insert(Judgehost)
+            .values(hostname=hostname, active=1, polltime=ts)
+            .on_conflict_do_update(
+                index_elements=[Judgehost.hostname],
+                set_={"polltime": ts},
+            )
         )
-        # Give back unfinished judgings of a restarted judgehost.
-        rows = conn.execute(
-            "SELECT j.id, j.submission_id FROM judgings j WHERE j.judgehost = ? AND j.valid = 1 AND j.ended_at IS NULL",
-            (hostname,),
-        ).fetchall()
-        for r in rows:
-            conn.execute("UPDATE judgings SET valid = 0, ended_at = ?, error = 'judgehost restarted' WHERE id = ?",
-                         (now(), r["id"]))
-            conn.execute("UPDATE submissions SET result = 'PD' WHERE id = ? AND result = 'JG'", (r["submission_id"],))
+        rows = conn.scalars(
+            select(Judging).where(
+                Judging.judgehost == hostname,
+                Judging.valid == 1,
+                Judging.ended_at.is_(None),
+            )
+        ).all()
+        for j in rows:
+            j.valid = 0
+            j.ended_at = ts
+            j.error = "judgehost restarted"
+            conn.execute(
+                update(Submission)
+                .where(Submission.id == j.submission_id, Submission.result == "JG")
+                .values(result="PD")
+            )
             returned.append({
-                "jobid": r["id"],
-                "judgingid": r["id"],
-                "judgetaskid": r["id"],
-                "submitid": r["submission_id"],
+                "jobid": j.id,
+                "judgingid": j.id,
+                "judgetaskid": j.id,
+                "submitid": j.submission_id,
                 "cid": config.ARCHIVE_CID,
             })
     return returned
 
 
 @router.put("/judgehosts/{hostname}")
-async def update_judgehost(hostname: str, request: Request, conn: sqlite3.Connection = Depends(get_db)):
+async def update_judgehost(hostname: str, request: Request, conn: Session = Depends(get_db)):
     hostname = _validate_hostname(hostname)
     form = await _form(request)
     active = 1 if form.get("active", "1") in ("1", "true") else 0
-    conn.execute(
-        "INSERT INTO judgehosts (hostname, active, polltime) VALUES (?, ?, ?)"
-        " ON CONFLICT(hostname) DO UPDATE SET active = excluded.active",
-        (hostname, active, now()),
-    )
+    with transaction(conn):
+        conn.execute(
+            sqlite_insert(Judgehost)
+            .values(hostname=hostname, active=active, polltime=now())
+            .on_conflict_do_update(
+                index_elements=[Judgehost.hostname],
+                set_={"active": active},
+            )
+        )
     return [{"hostname": hostname, "active": bool(active)}]
 
 
 @router.post("/judgehosts/next-judging/{hostname}")
-def next_judging(hostname: str, conn: sqlite3.Connection = Depends(get_db)):
+def next_judging(hostname: str, conn: Session = Depends(get_db)):
     hostname = _validate_hostname(hostname)
     return judging.assign_next(conn, hostname)
 
 
 @router.post("/judgehosts/fetch-work")
-async def fetch_work(request: Request, conn: sqlite3.Connection = Depends(get_db)):
+async def fetch_work(request: Request, conn: Session = Depends(get_db)):
     """DOMjudge 8.3+/9.0 work-fetching endpoint returning JudgeTask items."""
     form = await _form(request)
     hostname = _validate_hostname(form.get("hostname") or request.query_params.get("hostname") or "")
@@ -254,13 +272,11 @@ async def fetch_work(request: Request, conn: sqlite3.Connection = Depends(get_db
         tasks = []
         with transaction(conn):
             for tc in job["testcases"].values():
-                cur = conn.execute(
-                    "INSERT INTO judgetasks (judging_id, testcase_id) VALUES (?, ?)",
-                    (job["judgingid"], tc["testcaseid"]),
-                )
-                jtid = cur.lastrowid
+                jt = JudgeTask(judging_id=job["judgingid"], testcase_id=tc["testcaseid"])
+                conn.add(jt)
+                conn.flush()
                 tasks.append({
-                    "judgetaskid": jtid,
+                    "judgetaskid": jt.id,
                     "type": "judging_run",
                     "priority": 0,
                     "jobid": str(job["judgingid"]),
@@ -306,12 +322,12 @@ def get_version_commands(version_id: str):
 
 @router.get("/judgehosts/get_files/source/{cid}/{submitid}")
 @router.get("/judgehosts/get_files/source/{submitid}")
-def get_files_source(submitid: int, cid: str = "1", conn: sqlite3.Connection = Depends(get_db)):
-    sub = conn.execute("SELECT id, language, source FROM submissions WHERE id = ?", (submitid,)).fetchone()
+def get_files_source(submitid: int, cid: str = "1", conn: Session = Depends(get_db)):
+    sub = conn.get(Submission, submitid)
     if sub is None:
         raise HTTPException(404, "submission not found")
-    lang = config.LANGUAGES[sub["language"]]
-    src = sub["source"].encode("utf-8")
+    lang = config.LANGUAGES[sub.language]
+    src = sub.source.encode("utf-8")
     return [{
         "filename": lang["filename"],
         "content": base64.b64encode(src).decode("ascii"),
@@ -320,18 +336,18 @@ def get_files_source(submitid: int, cid: str = "1", conn: sqlite3.Connection = D
 
 
 @router.get("/judgehosts/get_files/testcase/{testcaseid}")
-def get_files_testcase(testcaseid: int, conn: sqlite3.Connection = Depends(get_db)):
-    tc = conn.execute("SELECT * FROM testcases WHERE id = ?", (testcaseid,)).fetchone()
+def get_files_testcase(testcaseid: int, conn: Session = Depends(get_db)):
+    tc = conn.get(Testcase, testcaseid)
     if tc is None:
         raise HTTPException(404, "testcase not found")
-    inp_b64 = base64.b64encode(testcases.read(tc["problem_id"], tc["id"], "input"))
-    out_b64 = base64.b64encode(testcases.read(tc["problem_id"], tc["id"], "output"))
+    inp_b64 = base64.b64encode(testcases.read(tc.problem_id, tc.id, "input"))
+    out_b64 = base64.b64encode(testcases.read(tc.problem_id, tc.id, "output"))
     payload = b'[{"filename":"input","content":"' + inp_b64 + b'"},{"filename":"output","content":"' + out_b64 + b'"}]'
     return Response(content=payload, media_type="application/json")
 
 
 @router.get("/judgehosts/get_files/{kind}/{execid}")
-def get_files_executable(kind: str, execid: str, conn: sqlite3.Connection = Depends(get_db)):
+def get_files_executable(kind: str, execid: str, conn: Session = Depends(get_db)):
     files = executables.get_files(execid, conn=conn)
     if files is None:
         raise HTTPException(404, f"executable '{execid}' not found")
@@ -346,29 +362,31 @@ def get_files_executable(kind: str, execid: str, conn: sqlite3.Connection = Depe
 
 
 @router.put("/judgehosts/update-judging/{hostname}/{judgingid}")
-async def update_judging(hostname: str, judgingid: int, request: Request, conn: sqlite3.Connection = Depends(get_db)):
+async def update_judging(hostname: str, judgingid: int, request: Request, conn: Session = Depends(get_db)):
     form = await _form(request)
     compile_success = form.get("compile_success")
     output_compile = _b64decode(form.get("output_compile"))
     with transaction(conn):
         j, _ = _resolve_judging(conn, hostname, judgingid)
-        conn.execute("UPDATE judgehosts SET polltime = ? WHERE hostname = ?", (now(), hostname))
-        jid = j["id"]
+        jh = conn.get(Judgehost, hostname)
+        if jh is not None:
+            jh.polltime = now()
         if compile_success is not None:
             ok = 1 if compile_success in ("1", "true") else 0
-            conn.execute(
-                "UPDATE judgings SET compile_success = ?, output_compile = ? WHERE id = ?",
-                (ok, output_compile, jid),
-            )
-            if j["valid"] and j["ended_at"] is None:
-                j = conn.execute("SELECT * FROM judgings WHERE id = ?", (jid,)).fetchone()
+            j.compile_success = ok
+            j.output_compile = output_compile
+            if j.valid and j.ended_at is None:
                 if not ok:
                     judging.finish(conn, j, "CE")
                 else:
-                    tc_count = conn.execute(
-                        "SELECT COUNT(*) FROM testcases t JOIN submissions s ON s.problem_id = t.problem_id"
-                        " WHERE s.id = ?", (j["submission_id"],)
-                    ).fetchone()[0]
+                    tc_count = (
+                        conn.scalar(
+                            select(func.count(Testcase.id))
+                            .join(Submission, Submission.problem_id == Testcase.problem_id)
+                            .where(Submission.id == j.submission_id)
+                        )
+                        or 0
+                    )
                     if tc_count == 0:
                         judging.try_finalize(conn, j)
     return ""
@@ -380,7 +398,7 @@ def _memory_kb_from_metadata(meta: str) -> int | None:
 
 
 @router.post("/judgehosts/add-judging-run/{hostname}/{judgingid}")
-async def add_judging_run(hostname: str, judgingid: int, request: Request, conn: sqlite3.Connection = Depends(get_db)):
+async def add_judging_run(hostname: str, judgingid: int, request: Request, conn: Session = Depends(get_db)):
     form = await _form(request)
     if "batch" in form:
         try:
@@ -392,11 +410,12 @@ async def add_judging_run(hostname: str, judgingid: int, request: Request, conn:
 
     with transaction(conn):
         j, default_tcid = _resolve_judging(conn, hostname, judgingid)
-        conn.execute("UPDATE judgehosts SET polltime = ? WHERE hostname = ?", (now(), hostname))
-        jid = j["id"]
-        if not j["valid"] or j["ended_at"] is not None:
-            # Judging was invalidated (rejudge) or already decided: ignore further runs.
-            return {"judging_valid": bool(j["valid"]), "finished": j["ended_at"] is not None}
+        jh = conn.get(Judgehost, hostname)
+        if jh is not None:
+            jh.polltime = now()
+        jid = j.id
+        if not j.valid or j.ended_at is not None:
+            return {"judging_valid": bool(j.valid), "finished": j.ended_at is not None}
         for run in runs:
             raw_tcid = run.get("testcaseid") or default_tcid
             if raw_tcid is None:
@@ -419,27 +438,36 @@ async def add_judging_run(hostname: str, judgingid: int, request: Request, conn:
                     memory_kb = int(run["memory_kb"])
                 except (ValueError, TypeError):
                     memory_kb = None
+            vals = {
+                "judging_id": jid,
+                "testcase_id": tcid,
+                "runresult": runresult,
+                "runtime": runtime,
+                "memory_kb": memory_kb,
+                "output_error": _b64decode(run.get("output_error"))[:65536],
+                "output_system": _b64decode(run.get("output_system"))[:65536],
+                "output_diff": _b64decode(run.get("output_diff"))[:65536],
+                "created_at": now(),
+            }
             conn.execute(
-                "INSERT OR REPLACE INTO judging_runs (judging_id, testcase_id, runresult, runtime, memory_kb,"
-                " output_error, output_system, output_diff, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (jid, tcid, runresult, runtime, memory_kb,
-                 _b64decode(run.get("output_error"))[:65536],
-                 _b64decode(run.get("output_system"))[:65536],
-                 _b64decode(run.get("output_diff"))[:65536],
-                 now()),
+                sqlite_insert(JudgingRun)
+                .values(**vals)
+                .on_conflict_do_update(
+                    index_elements=[JudgingRun.judging_id, JudgingRun.testcase_id],
+                    set_={k: v for k, v in vals.items() if k not in ("judging_id", "testcase_id")},
+                )
             )
         result = judging.try_finalize(conn, j)
     if default_tcid is not None:
-        # DOMjudge 9.0 expects a falsy body ("0") when no more testcases are needed (lazy eval)
         return 0 if result is not None else 1
     return {"judging_valid": True, "finished": result is not None, "result": result}
 
 
 @router.post("/judgehosts/internal-error")
-async def internal_error(request: Request, conn: sqlite3.Connection = Depends(get_db)):
+async def internal_error(request: Request, conn: Session = Depends(get_db)):
     form = await _form(request)
     description = form.get("description", "internal error")
-    log = _b64decode(form.get("judgehostlog"))
+    log_text = _b64decode(form.get("judgehostlog"))
     judgingid = form.get("judgingid")
     judgetaskid = form.get("judgetaskid")
     disabled_raw = form.get("disabled", "")
@@ -452,20 +480,22 @@ async def internal_error(request: Request, conn: sqlite3.Connection = Depends(ge
         except json.JSONDecodeError:
             pass
     with transaction(conn):
-        j = None
+        j: Judging | None = None
         if judgetaskid and judgetaskid.isdigit():
-            jt = conn.execute("SELECT judging_id FROM judgetasks WHERE id = ?", (int(judgetaskid),)).fetchone()
+            jt = conn.get(JudgeTask, int(judgetaskid))
             if jt is not None:
-                j = conn.execute("SELECT * FROM judgings WHERE id = ?", (jt["judging_id"],)).fetchone()
+                j = conn.get(Judging, jt.judging_id)
         if j is None and judgingid and judgingid.isdigit():
-            j = conn.execute("SELECT * FROM judgings WHERE id = ?", (int(judgingid),)).fetchone()
+            j = conn.get(Judging, int(judgingid))
         if j is None and hostname:
-            j = conn.execute(
-                "SELECT * FROM judgings WHERE judgehost = ? AND valid = 1 AND ended_at IS NULL ORDER BY id DESC LIMIT 1",
-                (hostname,),
-            ).fetchone()
-        if j is not None and j["valid"] and j["ended_at"] is None:
-            judging.finish(conn, j, "IE", error=f"{description}\n\n{log}"[:65536])
+            j = conn.scalar(
+                select(Judging)
+                .where(Judging.judgehost == hostname, Judging.valid == 1, Judging.ended_at.is_(None))
+                .order_by(Judging.id.desc())
+                .limit(1)
+            )
+        if j is not None and j.valid and j.ended_at is None:
+            judging.finish(conn, j, "IE", error=f"{description}\n\n{log_text}"[:65536])
     return 0
 
 
@@ -473,7 +503,7 @@ async def internal_error(request: Request, conn: sqlite3.Connection = Depends(ge
 
 
 @router.get("/executables/{execid}")
-def get_executable(execid: str, conn: sqlite3.Connection = Depends(get_db)):
+def get_executable(execid: str, conn: Session = Depends(get_db)):
     res = executables.get_executable(execid, conn=conn)
     if res is None:
         raise HTTPException(404, f"executable '{execid}' not found")
@@ -482,18 +512,18 @@ def get_executable(execid: str, conn: sqlite3.Connection = Depends(get_db)):
 
 
 @router.get("/testcases/{testcaseid}/file/{kind}")
-def testcase_file(testcaseid: int, kind: str, conn: sqlite3.Connection = Depends(get_db)):
+def testcase_file(testcaseid: int, kind: str, conn: Session = Depends(get_db)):
     if kind not in ("input", "output"):
         raise HTTPException(404, "kind must be input or output")
-    tc = conn.execute("SELECT * FROM testcases WHERE id = ?", (testcaseid,)).fetchone()
+    tc = conn.get(Testcase, testcaseid)
     if tc is None:
         raise HTTPException(404, "testcase not found")
-    data = testcases.read(tc["problem_id"], tc["id"], kind)
+    data = testcases.read(tc.problem_id, tc.id, kind)
     return JSONResponse(base64.b64encode(data).decode("ascii"))
 
 
 @router.post("/contests/{cid}/problems")
-async def import_contest_problem(cid: str, request: Request, conn: sqlite3.Connection = Depends(get_db)):
+async def import_contest_problem(cid: str, request: Request, conn: Session = Depends(get_db)):
     """DOMjudge-compatible problem package (.zip) import endpoint (requires separate OJ_ADMIN_API_TOKEN)."""
     expected_token = config.admin_api_token()
     if not expected_token:
@@ -539,16 +569,16 @@ async def import_contest_problem(cid: str, request: Request, conn: sqlite3.Conne
 
 
 @router.get("/contests/{cid}/submissions/{submitid}/source-code")
-def source_code(cid: str, submitid: int, conn: sqlite3.Connection = Depends(get_db)):
-    sub = conn.execute("SELECT id, language, source FROM submissions WHERE id = ?", (submitid,)).fetchone()
+def source_code(cid: str, submitid: int, conn: Session = Depends(get_db)):
+    sub = conn.get(Submission, submitid)
     if sub is None:
         raise HTTPException(404, "submission not found")
-    lang = config.LANGUAGES[sub["language"]]
-    src = sub["source"].encode("utf-8")
+    lang = config.LANGUAGES[sub.language]
+    src = sub.source.encode("utf-8")
     return [
         {
-            "id": str(sub["id"]),
-            "submission_id": str(sub["id"]),
+            "id": str(sub.id),
+            "submission_id": str(sub.id),
             "filename": lang["filename"],
             "source": base64.b64encode(src).decode("ascii"),
             "md5": hashlib.md5(src).hexdigest(),

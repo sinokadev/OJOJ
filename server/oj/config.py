@@ -211,6 +211,12 @@ PROBLEM_CATEGORIES: dict[str, dict] = {
     "UNOFFICIAL": {"label": "번외", "full_label": "번외 문제"},
 }
 
+BOARD_CATEGORIES: dict[str, dict] = {
+    "FREE": {"label": "자유 게시판", "description": "자유롭게 이야기를 나누는 공간입니다."},
+}
+MAX_POST_TITLE_LEN = 120
+MAX_POST_CONTENT_LEN = 30000
+
 VALIDATOR_LANGS: dict[str, dict] = {
     "python3": {"name": "Python 3", "ext": ".py"},
     "cpp17": {"name": "C++17", "ext": ".cpp"},

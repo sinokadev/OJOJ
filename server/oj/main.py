@@ -14,7 +14,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.middleware.sessions import SessionMiddleware
 
 from . import config, db
-from .routes import admin, judgehost_api, web
+from .routes import admin, board, judgehost_api, web
 from .security import AdminRequired, LoginRequired, get_csrf_token, safe_next_url
 from .templating import templates
 
@@ -107,6 +107,7 @@ def create_app() -> FastAPI:
     app.include_router(judgehost_api.router, prefix="/api/v4", tags=["judgehost"])
     app.include_router(judgehost_api.router, prefix="/api", tags=["judgehost"], include_in_schema=False)
     app.include_router(web.router)
+    app.include_router(board.router)
     app.include_router(admin.router)
 
     @app.exception_handler(LoginRequired)
@@ -129,13 +130,13 @@ def create_app() -> FastAPI:
 
 
 def _error_page(request: Request, status: int, message: str):
-    conn = db.connect()
+    session = db.open_session()
     try:
         from .security import current_user
 
-        user = current_user(request, conn)
+        user = current_user(request, session)
     finally:
-        conn.close()
+        session.close()
     site = config.get_site_config()
     csrf_token = get_csrf_token(request) if "session" in request.scope else ""
     return templates.TemplateResponse(

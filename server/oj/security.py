@@ -7,13 +7,14 @@ import hashlib
 import hmac
 import re
 import secrets
-import sqlite3
 from urllib.parse import urlsplit
 
 import bcrypt
 from fastapi import HTTPException, Request
+from sqlalchemy.orm import Session
 
 from . import config
+from .models import User
 
 BCRYPT_ROUNDS = 12
 BCRYPT_SHA256_PREFIX = "bcrypt_sha256$"
@@ -117,25 +118,22 @@ def login_session(request: Request, user_id: int, password_hash: str) -> None:
     get_csrf_token(request)
 
 
-def current_user(request: Request, conn: sqlite3.Connection) -> dict | None:
+def current_user(request: Request, db: Session) -> dict | None:
     uid = request.session.get("uid")
     if not uid:
         return None
-    row = conn.execute(
-        "SELECT id, username, is_admin, password_hash FROM users WHERE id = ?",
-        (uid,),
-    ).fetchone()
-    if row is None:
+    user = db.get(User, int(uid))
+    if user is None:
         request.session.pop("uid", None)
         request.session.pop("pw_sig", None)
         return None
     sig = request.session.get("pw_sig")
-    expected_sig = password_fingerprint(row["password_hash"])
+    expected_sig = password_fingerprint(user.password_hash)
     if not isinstance(sig, str) or not hmac.compare_digest(sig, expected_sig):
         request.session.pop("uid", None)
         request.session.pop("pw_sig", None)
         return None
-    return {"id": row["id"], "username": row["username"], "is_admin": row["is_admin"]}
+    return {"id": user.id, "username": user.username, "is_admin": user.is_admin}
 
 
 class LoginRequired(Exception):
@@ -147,15 +145,15 @@ class AdminRequired(Exception):
     pass
 
 
-def require_user(request: Request, conn: sqlite3.Connection) -> dict:
-    user = current_user(request, conn)
+def require_user(request: Request, db: Session) -> dict:
+    user = current_user(request, db)
     if user is None:
         raise LoginRequired(str(request.url.path) + (f"?{request.url.query}" if request.url.query else ""))
     return user
 
 
-def require_admin(request: Request, conn: sqlite3.Connection) -> dict:
-    user = require_user(request, conn)
+def require_admin(request: Request, db: Session) -> dict:
+    user = require_user(request, db)
     if not user["is_admin"]:
         raise AdminRequired()
     return user

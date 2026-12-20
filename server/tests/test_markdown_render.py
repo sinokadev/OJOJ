@@ -35,18 +35,38 @@ class MarkdownRenderTests(unittest.TestCase):
         self.assertIn('class="task-box task-box-checked"', html)
         self.assertIn('<div class="table-wrap"><table>', html)
 
-    def test_sanitizer_blocks_xss_and_arbitrary_classes(self) -> None:
+    def test_sanitizer_blocks_script_and_allows_rich_html(self) -> None:
         html = render_markdown(
-            '<script>alert(1)</script><div class="evil">ok</div>'
+            '<script>alert(1)</script>'
+            '<style>.box > span { color: red; }</style>'
+            '<div class="box" style="text-align:center"><center><span>ok</span></center></div>'
+            '<svg viewBox="0 0 10 10"><circle cx="5" cy="5" r="4" /></svg>'
             '<img src="javascript:alert(1)" onerror="alert(2)">'
-            '<img src="/problems/1000/assets/fig.png" alt="fig" width="9999">'
+            '<img src="/problems/1000/assets/fig.png" alt="fig" width="320">'
         )
         self.assertNotIn("<script>", html)
         self.assertNotIn("alert(1)", html)
-        self.assertNotIn("evil", html)
         self.assertNotIn("onerror", html)
-        self.assertNotIn("9999", html)
+        self.assertIn("<style>.box > span { color: red; }</style>", html)
+        self.assertIn('class="box"', html)
+        self.assertIn('style="text-align:center"', html)
+        self.assertIn("<center><span>ok</span></center>", html)
+        self.assertIn("<svg", html)
+        self.assertIn("<circle", html)
         self.assertIn('src="/problems/1000/assets/fig.png"', html)
+        self.assertIn('width="320"', html)
+
+    def test_html_comments_preserved_in_problem_statement(self) -> None:
+        html = render_markdown(
+            "<!-- 상단 주석 -->\n\n"
+            "본문 <!-- 인라인 주석 --> 내용\n\n"
+            "<!--\n여러 줄\n주석\n-->\n"
+            "<script><!-- 스크립트 내부 주석은 제거 --></script>"
+        )
+        self.assertIn("<!-- 상단 주석 -->", html)
+        self.assertIn("<!-- 인라인 주석 -->", html)
+        self.assertIn("<!--\n여러 줄\n주석\n-->", html)
+        self.assertNotIn("스크립트 내부 주석은 제거", html)
 
 
 if __name__ == "__main__":

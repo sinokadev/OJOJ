@@ -9,7 +9,6 @@ import json
 import re
 import shlex
 import shutil
-import sqlite3
 import subprocess
 import tempfile
 import zipfile
@@ -17,8 +16,11 @@ from dataclasses import dataclass, field
 from html.parser import HTMLParser
 from pathlib import Path
 
+from sqlalchemy.orm import Session
+
 from . import assets, config, executables, testcases
 from .db import next_problem_id, now, transaction
+from .models import Problem
 
 MAX_VALIDATOR_BUNDLE_BYTES = 2 * 1024 * 1024  # 2 MB total for multi-file validator bundles (e.g. testlib.h)
 
@@ -3153,7 +3155,7 @@ def parse_contest_zip(
 
 
 def _import_parsed_package(
-    conn: sqlite3.Connection,
+    conn: Session,
     pkg: ParsedPackage,
     *,
     category: str,
@@ -3170,7 +3172,7 @@ def _import_parsed_package(
             pid = problem_id if problem_id is not None else next_problem_id(conn)
             if pid < 1:
                 raise PackageImportError("DB 저장 및 DOMjudge 동기화", "문제 번호는 1 이상의 정수여야 합니다.")
-            if conn.execute("SELECT 1 FROM problems WHERE id = ?", (pid,)).fetchone():
+            if conn.get(Problem, pid) is not None:
                 raise PackageImportError("DB 저장 및 DOMjudge 동기화", f"{pid}번 문제가 이미 존재합니다.")
             allocated_pid = pid
             saved_asset_map: dict[str, str] = {}
@@ -3196,39 +3198,35 @@ def _import_parsed_package(
             use_pdf = 1 if (saved_pdf and (prefer_pdf or pkg.prefer_pdf)) else 0
 
             ts = now()
-            conn.execute(
-                "INSERT INTO problems (id, title, source, author, description, input_spec, output_spec, hint,"
-                " time_limit_ms, memory_limit_mb, is_public, is_preparing, category, is_special_judge, is_interactive, pass_limit,"
-                " validator_lang, validator_code, validator_filename, validator_files_json,"
-                " statement_pdf, prefer_pdf, created_at, updated_at)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (
-                    pid,
-                    pkg.title,
-                    pkg.source,
-                    (author or "").strip(),
-                    description,
-                    input_spec,
-                    output_spec,
-                    hint,
-                    pkg.time_limit_ms,
-                    pkg.memory_limit_mb,
-                    1 if is_public else 0,
-                    1 if is_preparing else 0,
-                    category,
-                    1 if pkg.is_special_judge else 0,
-                    1 if pkg.is_interactive else 0,
-                    pkg.pass_limit,
-                    pkg.validator_lang,
-                    pkg.validator_code,
-                    pkg.validator_filename,
-                    pkg.validator_files_json,
-                    saved_pdf,
-                    use_pdf,
-                    ts,
-                    ts,
-                ),
+            conn.add(
+                Problem(
+                    id=pid,
+                    title=pkg.title,
+                    source=pkg.source,
+                    author=(author or "").strip(),
+                    description=description,
+                    input_spec=input_spec,
+                    output_spec=output_spec,
+                    hint=hint,
+                    time_limit_ms=pkg.time_limit_ms,
+                    memory_limit_mb=pkg.memory_limit_mb,
+                    is_public=1 if is_public else 0,
+                    is_preparing=1 if is_preparing else 0,
+                    category=category,
+                    is_special_judge=1 if pkg.is_special_judge else 0,
+                    is_interactive=1 if pkg.is_interactive else 0,
+                    pass_limit=pkg.pass_limit,
+                    validator_lang=pkg.validator_lang,
+                    validator_code=pkg.validator_code,
+                    validator_filename=pkg.validator_filename,
+                    validator_files_json=pkg.validator_files_json,
+                    statement_pdf=saved_pdf,
+                    prefer_pdf=use_pdf,
+                    created_at=ts,
+                    updated_at=ts,
+                )
             )
+            conn.flush()
             for tc in pkg.testcases:
                 testcases.add_testcase(conn, pid, tc.inp, tc.out, is_sample=tc.is_sample)
 
@@ -3284,7 +3282,7 @@ def _import_parsed_package(
 
 
 def import_package(
-    conn: sqlite3.Connection,
+    conn: Session,
     raw_zip: bytes,
     *,
     category: str = "OFFICIAL",
@@ -3314,7 +3312,7 @@ def import_package(
 
 
 def import_contest_package(
-    conn: sqlite3.Connection,
+    conn: Session,
     raw_zip: bytes,
     *,
     category: str = "OFFICIAL",
@@ -3367,7 +3365,9 @@ def import_contest_package(
                     prev_pid = prev["problem_id"]
                     try:
                         with transaction(conn):
-                            conn.execute("DELETE FROM problems WHERE id = ?", (prev_pid,))
+                            prev_prob = conn.get(Problem, prev_pid)
+                            if prev_prob is not None:
+                                conn.delete(prev_prob)
                     finally:
                         testcases.delete_problem_files(prev_pid)
                         assets.delete_problem_assets(prev_pid)

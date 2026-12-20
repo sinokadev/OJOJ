@@ -4,11 +4,14 @@ from __future__ import annotations
 
 import hashlib
 import shutil
-import sqlite3
 from pathlib import Path
+
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session
 
 from . import config
 from .db import now
+from .models import Testcase
 
 
 def normalize(data: bytes) -> bytes:
@@ -33,20 +36,32 @@ def paths(problem_id: int, testcase_id: int) -> tuple[Path, Path]:
     return pin, pout
 
 
-def add_testcase(conn: sqlite3.Connection, problem_id: int, inp: bytes, out: bytes,
-                 is_sample: bool = False, rank: int | None = None) -> int:
-    """Insert a testcase. Must be called inside a transaction or autocommit mode."""
+def add_testcase(
+    session: Session,
+    problem_id: int,
+    inp: bytes,
+    out: bytes,
+    is_sample: bool = False,
+    rank: int | None = None,
+) -> int:
+    """Insert a testcase via ORM. Caller manages transaction commit."""
     inp, out = normalize(inp), normalize(out)
     if rank is None:
-        row = conn.execute("SELECT MAX(rank) FROM testcases WHERE problem_id = ?", (problem_id,)).fetchone()
-        rank = (row[0] or 0) + 1
-    cur = conn.execute(
-        "INSERT INTO testcases (problem_id, rank, is_sample, md5_input, md5_output, input_size, output_size, created_at)"
-        " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-        (problem_id, rank, 1 if is_sample else 0, hashlib.md5(inp).hexdigest(), hashlib.md5(out).hexdigest(),
-         len(inp), len(out), now()),
+        max_rank = session.scalar(select(func.max(Testcase.rank)).where(Testcase.problem_id == problem_id))
+        rank = (max_rank or 0) + 1
+    tc = Testcase(
+        problem_id=problem_id,
+        rank=rank,
+        is_sample=1 if is_sample else 0,
+        md5_input=hashlib.md5(inp).hexdigest(),
+        md5_output=hashlib.md5(out).hexdigest(),
+        input_size=len(inp),
+        output_size=len(out),
+        created_at=now(),
     )
-    tid = cur.lastrowid
+    session.add(tc)
+    session.flush()
+    tid = tc.id
     pin, pout = paths(problem_id, tid)
     pin.parent.mkdir(parents=True, exist_ok=True)
     pin.write_bytes(inp)
@@ -60,9 +75,11 @@ def read(problem_id: int, testcase_id: int, kind: str) -> bytes:
     return p.read_bytes() if p.exists() else b""
 
 
-def delete_testcase(conn: sqlite3.Connection, testcase: sqlite3.Row) -> None:
-    conn.execute("DELETE FROM testcases WHERE id = ?", (testcase["id"],))
-    for p in paths(testcase["problem_id"], testcase["id"]):
+def delete_testcase(session: Session, testcase: Testcase) -> None:
+    pid, tid = testcase.problem_id, testcase.id
+    session.delete(testcase)
+    session.flush()
+    for p in paths(pid, tid):
         p.unlink(missing_ok=True)
 
 

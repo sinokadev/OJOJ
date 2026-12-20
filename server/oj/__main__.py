@@ -69,7 +69,10 @@ def main(argv=None) -> int:
         return 0
 
     if cmd == "create-admin":
-        from .db import connect, init_db, now
+        from sqlalchemy import select
+
+        from .db import init_db, now, open_session, transaction
+        from .models import User
         from .security import MAX_PASSWORD_LEN, MIN_PASSWORD_LEN, USERNAME_RE, hash_password
 
         init_db()
@@ -81,21 +84,26 @@ def main(argv=None) -> int:
         if len(password) < MIN_PASSWORD_LEN or len(password) > MAX_PASSWORD_LEN:
             print(f"password must be between {MIN_PASSWORD_LEN} and {MAX_PASSWORD_LEN} characters", file=sys.stderr)
             return 1
-        conn = connect()
+        session = open_session()
         try:
-            row = conn.execute("SELECT id FROM users WHERE username = ?", (username,)).fetchone()
-            if row:
-                conn.execute("UPDATE users SET is_admin = 1, password_hash = ? WHERE id = ?",
-                             (hash_password(password), row["id"]))
-                print(f"updated '{username}' (admin)")
-            else:
-                conn.execute(
-                    "INSERT INTO users (username, password_hash, is_admin, created_at) VALUES (?, ?, 1, ?)",
-                    (username, hash_password(password), now()),
-                )
-                print(f"created admin '{username}'")
+            with transaction(session):
+                user = session.scalar(select(User).where(User.username == username))
+                if user is not None:
+                    user.is_admin = 1
+                    user.password_hash = hash_password(password)
+                    print(f"updated '{username}' (admin)")
+                else:
+                    session.add(
+                        User(
+                            username=username,
+                            password_hash=hash_password(password),
+                            is_admin=1,
+                            created_at=now(),
+                        )
+                    )
+                    print(f"created admin '{username}'")
         finally:
-            conn.close()
+            session.close()
         return 0
     return 1
 

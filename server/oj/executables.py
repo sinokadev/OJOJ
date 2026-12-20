@@ -7,8 +7,11 @@ import hashlib
 import io
 import json
 import re
-import sqlite3
 import zipfile
+
+from sqlalchemy.orm import Session
+
+from .models import Problem
 
 CPP17_COMPILE = """#!/bin/sh
 DEST="$1" ; shift
@@ -178,7 +181,7 @@ def _parse_validator_bundle(raw_json: str) -> list[ExecutableFile] | None:
     return out or None
 
 
-def get_files(exec_id: str, conn: sqlite3.Connection | None = None) -> list[ExecutableFile] | None:
+def get_files(exec_id: str, conn: Session | None = None) -> list[ExecutableFile] | None:
     """Return executable files [(filename, bytes, is_executable), ...] for built-in or per-problem validators."""
     if exec_id in SCRIPTS:
         return [("run", SCRIPTS[exec_id].encode("utf-8"), True)]
@@ -188,33 +191,29 @@ def get_files(exec_id: str, conn: sqlite3.Connection | None = None) -> list[Exec
         return None
     pid = int(m.group(1))
 
-    own_conn = False
+    own_session = False
     if conn is None:
         from . import db
 
-        conn = db.connect()
-        own_conn = True
+        conn = db.open_session()
+        own_session = True
     try:
-        row = conn.execute(
-            "SELECT is_special_judge, validator_lang, validator_code, validator_files_json"
-            " FROM problems WHERE id = ?",
-            (pid,),
-        ).fetchone()
+        problem = conn.get(Problem, pid)
     finally:
-        if own_conn:
+        if own_session:
             conn.close()
 
-    if row is None or not row["is_special_judge"]:
+    if problem is None or not problem.is_special_judge:
         return None
-    bundle = _parse_validator_bundle(row["validator_files_json"] or "")
+    bundle = _parse_validator_bundle(problem.validator_files_json or "")
     if bundle is not None:
         return bundle
-    if not (row["validator_code"] or "").strip():
+    if not (problem.validator_code or "").strip():
         return None
-    return _build_validator_files(row["validator_lang"] or "python3", row["validator_code"])
+    return _build_validator_files(problem.validator_lang or "python3", problem.validator_code)
 
 
-def get_executable(exec_id: str, conn: sqlite3.Connection | None = None) -> tuple[bytes, str] | None:
+def get_executable(exec_id: str, conn: Session | None = None) -> tuple[bytes, str] | None:
     if exec_id in SCRIPTS:
         if exec_id not in _cache:
             _cache[exec_id] = _build_zip([("run", SCRIPTS[exec_id].encode("utf-8"), True)])
@@ -229,12 +228,12 @@ def get_script(exec_id: str) -> str | None:
     return SCRIPTS.get(exec_id)
 
 
-def get_md5(exec_id: str, conn: sqlite3.Connection | None = None) -> str | None:
+def get_md5(exec_id: str, conn: Session | None = None) -> str | None:
     res = get_executable(exec_id, conn=conn)
     return res[1] if res else None
 
 
-def get_immutable_hash(exec_id: str, conn: sqlite3.Connection | None = None) -> str | None:
+def get_immutable_hash(exec_id: str, conn: Session | None = None) -> str | None:
     """Compute DOMjudge 8.3+/9.0 ImmutableExecutable hash across all executable files.
 
     Matches DOMjudge judgedaemon.main.php exactly:
