@@ -162,4 +162,21 @@ document.addEventListener("DOMContentLoaded", () => {
     spjToggles.forEach((el) => el.addEventListener("change", syncSpj));
     syncSpj();
   }
+
+  // 7. Prevent accidental double-submission on large upload forms
+  document.querySelectorAll("form[data-submit-once]").forEach((form) => {
+    form.addEventListener("submit", (e) => {
+      if (form.dataset.submitting === "1") {
+        e.preventDefault();
+        return;
+      }
+      form.dataset.submitting = "1";
+      form.querySelectorAll("button[type='submit'], button:not([type])").forEach((btn) => {
+        btn.disabled = true;
+        if (btn.dataset.loadingText) {
+          btn.textContent = btn.dataset.loadingText;
+        }
+      });
+    });
+  });
 });

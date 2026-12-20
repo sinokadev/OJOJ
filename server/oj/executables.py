@@ -73,6 +73,12 @@ sys.exit(43)
 CPP17_VALIDATOR_BUILD = """#!/bin/sh
 set -e
 cd "$(dirname "$0")"
+if g++ -O2 -std=gnu++20 -Wall -pipe -static -o run validator.cpp 2>/dev/null; then
+    exit 0
+fi
+if g++ -O2 -std=gnu++20 -Wall -pipe -o run validator.cpp 2>/dev/null; then
+    exit 0
+fi
 if g++ -O2 -std=gnu++17 -Wall -pipe -static -o run validator.cpp 2>/dev/null; then
     exit 0
 fi

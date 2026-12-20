@@ -36,6 +36,7 @@ CREATE TABLE IF NOT EXISTS problems (
     is_public          INTEGER NOT NULL DEFAULT 1,
     category           TEXT NOT NULL DEFAULT 'OFFICIAL',
     is_special_judge   INTEGER NOT NULL DEFAULT 0,
+    pass_limit         INTEGER NOT NULL DEFAULT 1,
     validator_lang       TEXT NOT NULL DEFAULT 'python3',
     validator_code       TEXT NOT NULL DEFAULT '',
     validator_filename   TEXT NOT NULL DEFAULT '',

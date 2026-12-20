@@ -218,6 +218,7 @@ async def fetch_work(request: Request, conn: sqlite3.Connection = Depends(get_db
             "filter_compiler_files": True,
             "hash": compile_hash,
         })
+        pass_limit = int(job.get("pass_limit") or 1)
         run_cfg = json.dumps({
             "time_limit": job["maxruntime"],
             "memory_limit": job["memlimit"],
@@ -225,7 +226,7 @@ async def fetch_work(request: Request, conn: sqlite3.Connection = Depends(get_db
             "process_limit": JUDGEHOST_CONFIG["process_limit"],
             "overshoot": 0,
             "entry_point": None,
-            "pass_limit": None,
+            "pass_limit": pass_limit if pass_limit > 1 else None,
             "hash": run_hash,
         })
         compare_cfg = json.dumps({
@@ -265,11 +266,12 @@ async def fetch_work(request: Request, conn: sqlite3.Connection = Depends(get_db
                     "testcase_hash": f"{tc['md5sum_input']}_{tc['md5sum_output']}",
                 })
         log.info(
-            "assigned s%s (p%s, %s, compare=%s, %d tc) -> %s (j%s)",
+            "assigned s%s (p%s, %s, compare=%s, passes=%d, %d tc) -> %s (j%s)",
             job["submitid"],
             job["probid"],
             job["langid"],
             job["compare"],
+            pass_limit,
             len(tasks),
             hostname,
             job["judgingid"],

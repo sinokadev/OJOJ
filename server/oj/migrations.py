@@ -151,11 +151,18 @@ def _m004_problem_validator_files(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE problems ADD COLUMN validator_files_json TEXT NOT NULL DEFAULT ''")
 
 
+def _m005_problem_pass_limit(conn: sqlite3.Connection) -> None:
+    cols = _table_columns(conn, "problems")
+    if "pass_limit" not in cols:
+        conn.execute("ALTER TABLE problems ADD COLUMN pass_limit INTEGER NOT NULL DEFAULT 1")
+
+
 MIGRATIONS: list[tuple[str, str, Callable[[sqlite3.Connection], None]]] = [
     ("001", "user_profile_columns", _m001_user_profile_columns),
     ("002", "problem_category_and_special_judge", _m002_problem_category_and_special_judge),
     ("003", "seed_special_judge_sample", _m003_seed_special_judge_sample),
     ("004", "problem_validator_files", _m004_problem_validator_files),
+    ("005", "problem_pass_limit", _m005_problem_pass_limit),
 ]
 
 

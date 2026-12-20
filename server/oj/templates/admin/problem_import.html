@@ -2,17 +2,20 @@
 {% block title %}문제 패키지 업로드 - {{ site_name }}{% endblock %}
 {% block content %}
 <div class="page-head">
-  <h1>ICPC / DOMjudge 문제 패키지 업로드</h1>
+  <h1>ICPC / DOMjudge 문제 · 콘테스트 패키지 업로드</h1>
   <div class="actions">
     <a class="btn" href="/admin/problems/new">직접 입력으로 등록</a>
     <a class="btn" href="/admin">관리 대시보드</a>
   </div>
 </div>
 
-<form method="post" enctype="multipart/form-data" class="problem-form">
+<form method="post" enctype="multipart/form-data" class="problem-form" data-submit-once>
   <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-  <label>문제 패키지 파일 (.zip)
+  <label>문제 또는 콘테스트 패키지 파일 (.zip)
     <input type="file" name="package" accept=".zip" required>
+  </label>
+  <label>출처 (선택) <span class="muted small">(비워두면 contest.yaml / problem.yaml / 파일명에서 자동 추출 · 입력 시 모든 문제에 일괄 적용)</span>
+    <input type="text" name="source" value="{{ form_data.source or '' }}" placeholder="예: NWERC 2025">
   </label>
   <div class="row">
     <label>문제 구분
@@ -22,29 +25,131 @@
         {% endfor %}
       </select>
     </label>
-    <label>문제 번호 <span class="muted small">(비워두면 자동: {{ next_id }})</span>
+    <label>문제 번호 <span class="muted small">(단일 문제 전용 · 비워두면 자동: {{ next_id }})</span>
       <input type="number" name="id" value="{{ form_data.id }}" min="1" placeholder="{{ next_id }}">
     </label>
     <label class="check">
       <input type="checkbox" name="is_public" value="1" {% if form_data.is_public %}checked{% endif %}> 공개
     </label>
   </div>
-  <button class="btn btn-primary">패키지 업로드 및 등록</button>
+  <button class="btn btn-primary" data-loading-text="패키지 업로드 및 분석 중...">패키지 업로드 및 등록</button>
 </form>
+
+{% if contest_result %}
+<h2>콘테스트 일괄 임포트 결과{% if contest_result.contest_name %} · {{ contest_result.contest_name }}{% endif %}</h2>
+<div class="cards">
+  <div class="card">
+    <div class="card-num">{{ contest_result.imported | length + contest_result.failed | length }}</div>
+    <div>전체 문제</div>
+  </div>
+  <div class="card">
+    <div class="card-num result-ac">{{ contest_result.imported | length }}</div>
+    <div>등록 성공</div>
+  </div>
+  <div class="card">
+    <div class="card-num {% if contest_result.failed %}result-wa{% endif %}">{{ contest_result.failed | length }}</div>
+    <div>등록 실패</div>
+  </div>
+</div>
+
+{% if contest_result.warnings %}
+<div class="flash flash-info">
+  <strong>참고 / 경고</strong>
+  <ul style="margin:6px 0 0; padding-left:18px">
+    {% for w in contest_result.warnings %}
+      <li>{{ w }}</li>
+    {% endfor %}
+  </ul>
+</div>
+{% endif %}
+
+{% if contest_result.imported %}
+<h3>등록 성공 ({{ contest_result.imported | length }}개)</h3>
+<table class="table">
+  <thead>
+    <tr>
+      <th>라벨</th>
+      <th class="num">번호</th>
+      <th>제목</th>
+      <th>최종 출처</th>
+      <th class="num">테스트케이스</th>
+      <th></th>
+    </tr>
+  </thead>
+  <tbody>
+    {% for item in contest_result.imported %}
+    <tr>
+      <td>
+        {% if item.label %}<span class="tag">{{ item.label }}</span>{% else %}<span class="muted">-</span>{% endif %}
+      </td>
+      <td class="num"><a href="/problems/{{ item.problem_id }}">{{ item.problem_id }}</a></td>
+      <td>
+        {{ item.title }}
+        {% if item.is_special_judge %}<span class="tag tag-spj">스페셜 저지</span>{% endif %}
+        {% if item.pass_limit and item.pass_limit > 1 %}<span class="tag tag-spj">멀티패스 ({{ item.pass_limit }}패스)</span>{% endif %}
+      </td>
+      <td class="muted small">{{ item.source or '-' }}</td>
+      <td class="num small">예제 {{ item.sample_count }} · 비공개 {{ item.secret_count }}</td>
+      <td class="actions-cell">
+        <a class="btn small" href="/admin/problems/{{ item.problem_id }}/edit">수정</a>
+        <a class="btn small" href="/admin/problems/{{ item.problem_id }}/testcases">테스트케이스</a>
+      </td>
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
+{% endif %}
+
+{% if contest_result.failed %}
+<h3>등록 실패 ({{ contest_result.failed | length }}개)</h3>
+<table class="table">
+  <thead>
+    <tr>
+      <th>라벨</th>
+      <th>문제 ID</th>
+      <th>실패 단계</th>
+      <th>오류 내용</th>
+    </tr>
+  </thead>
+  <tbody>
+    {% for item in contest_result.failed %}
+    <tr>
+      <td>{% if item.label %}<span class="tag tag-wa">{{ item.label }}</span>{% else %}<span class="muted">-</span>{% endif %}</td>
+      <td class="mono small">{{ item.id or '-' }}</td>
+      <td><span class="tag tag-wa">{{ item.stage }}</span></td>
+      <td class="small">{{ item.message }}</td>
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
+{% endif %}
+{% endif %}
 
 <h2>지원하는 패키지 구조</h2>
 <div class="card">
-  <p class="small" style="margin-top:0">표준 ICPC / DOMjudge Problem Package(<code>.zip</code>) 형식을 지원합니다. 루트 또는 단일 상위 폴더 아래에 다음 항목을 포함하세요.</p>
-  <pre class="output small" style="margin-bottom:8px">problem.zip
-├── problem.yaml              # 제목(name), 출처(source), limits(memory, time_limit), validation
+  <p class="small" style="margin-top:0">단일 문제 패키지(<code>.zip</code>)와 여러 문제가 포함된 ICPC / DOMjudge 콘테스트 번들(<code>.zip</code>)을 자동으로 감지하여 처리합니다.</p>
+  <pre class="output small" style="margin-bottom:8px"># 1) 단일 문제 패키지
+problem.zip
+├── problem.yaml              # 제목(name), 출처(source), license, limits, validation
 ├── domjudge-problem.ini      # (선택) timelimit, name, special_compare
-├── problem_statement/        # (선택) problem.ko.md / problem.md / problem.tex
+├── problem_statement/        # (선택) problem.ko.md / problem.md / problem.en.tex (또는 statement/)
 ├── data/
 │   ├── sample/               # 예제 테스트케이스 (*.in + *.ans 또는 *.out)
 │   └── secret/               # 비공개 테스트케이스 (*.in + *.ans 또는 *.out)
-└── output_validators/        # (선택) 스페셜 저지 validator (run, build + *.cpp, *.py, *.sh)</pre>
+└── output_validators/        # (선택) 스페셜 저지 validator (또는 output_validator/)
+
+# 2) 콘테스트 번들 패키지 (단일 상위 폴더 및 problems/ 하위 폴더, 중첩 .zip 지원)
+nwerc2025.zip
+├── contest.yaml              # (선택) 콘테스트명(name / formal_name / short_name)
+├── problems.yaml             # (선택) 문제 순서, id, label(A, B, ...), name, rgb, time_limit
+├── arcadecrane/              # 각 문제 디렉토리 또는 arcadecrane.zip
+│   ├── problem.yaml
+│   └── data/...
+└── bisectingbargain/
+    └── ...</pre>
   <p class="muted small" style="margin:0">
     등록 즉시 테스트케이스와 스페셜 저지(<code>output_validators/</code>)가 DB 및 DOMjudge judgehost API(<code>compare_p&lt;번호&gt;</code>)에 반영됩니다.
+    콘테스트 번들에서 일부 문제에 오류가 있어도 실패한 문제만 롤백되고 나머지 정상 문제는 계속 등록됩니다.
   </p>
 </div>
 {% endblock %}

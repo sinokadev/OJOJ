@@ -58,6 +58,9 @@
             {% endfor %}
           </select>
         </label>
+        <label>패스 수 제한 <span class="muted small">(1=단일, 2 이상=멀티패스)</span>
+          <input type="number" name="pass_limit" min="1" max="100" value="{{ p.pass_limit or 1 }}">
+        </label>
         <label>Validator 파일 업로드 <span class="muted small">(.py / .cpp / .sh / output_validator .zip)</span>
           <input type="file" name="validator_file" accept=".py,.cpp,.cc,.cxx,.sh,.zip">
         </label>

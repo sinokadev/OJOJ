@@ -9,9 +9,9 @@ import zipfile
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
-from fastapi.responses import RedirectResponse, Response
+from fastapi.responses import JSONResponse, RedirectResponse, Response
 
-from .. import config, judging, problem_package, testcases
+from .. import assets, config, judging, problem_package, testcases
 from ..db import get_db, next_problem_id, now, transaction
 from ..security import flash, require_admin, verify_csrf
 from ..templating import render
@@ -144,19 +144,30 @@ async def _problem_form_values(form, existing: sqlite3.Row | None = None) -> tup
         tl = float(form.get("time_limit") or 1)
         values["time_limit_ms"] = int(round(tl * 1000))
         values["memory_limit_mb"] = int(form.get("memory_limit") or 256)
+        raw_pass_limit = (form.get("pass_limit") or "").strip()
+        values["pass_limit"] = int(raw_pass_limit) if raw_pass_limit else 1
     except ValueError:
-        return values, "시간/메모리 제한 값이 올바르지 않습니다."
+        return values, "시간/메모리/패스 제한 값이 올바르지 않습니다."
+    if not values["is_special_judge"]:
+        values["pass_limit"] = 1
     if not values["title"]:
         error = "제목을 입력해 주세요."
     elif not (100 <= values["time_limit_ms"] <= 60000):
         error = "시간 제한은 0.1초 ~ 60초 사이여야 합니다."
     elif not (16 <= values["memory_limit_mb"] <= 4096):
         error = "메모리 제한은 16MB ~ 4096MB 사이여야 합니다."
+    elif not (1 <= values["pass_limit"] <= 100):
+        error = "패스 수 제한은 1 ~ 100 사이여야 합니다."
     elif values["is_special_judge"] and not values["validator_code"].strip() and not values["validator_files_json"]:
         error = "스페셜 저지를 사용하려면 output_validator 코드를 입력하거나 파일을 업로드해 주세요."
     elif len(values["validator_code"].encode("utf-8")) > config.MAX_VALIDATOR_BYTES:
         error = f"validator 코드는 최대 {config.MAX_VALIDATOR_BYTES // 1024}KB 까지 입력할 수 있습니다."
     return values, error
+
+
+def _wants_json(request: Request) -> bool:
+    accept = (request.headers.get("accept") or "").lower()
+    return "application/json" in accept and "text/html" not in accept
 
 
 @router.get("/problems/import")
@@ -167,36 +178,135 @@ def import_problem_form(request: Request, conn: sqlite3.Connection = Depends(get
         conn,
         "admin/problem_import.html",
         next_id=next_problem_id(conn),
-        form_data={"id": "", "category": "OFFICIAL", "is_public": True},
+        form_data={"id": "", "source": "", "category": "OFFICIAL", "is_public": True},
+        contest_result=None,
     )
 
 
 @router.post("/problems/import")
 async def import_problem_package(request: Request, conn: sqlite3.Connection = Depends(get_db)):
     require_admin(request, conn)
+    wants_json = _wants_json(request)
     form = await request.form()
     pid_raw = str(form.get("id") or "").strip()
+    source_override = str(form.get("source") or "").strip()
     category = str(form.get("category") or "OFFICIAL").strip().upper()
     is_public = bool(form.get("is_public"))
-    form_data = {"id": pid_raw, "category": category, "is_public": is_public}
+    form_data = {"id": pid_raw, "source": source_override, "category": category, "is_public": is_public}
 
     upload = form.get("package")
     if upload is None or not hasattr(upload, "filename") or not upload.filename:
-        flash(request, "[패키지 검증] 업로드할 ICPC/DOMjudge 문제 패키지(.zip) 파일을 선택해 주세요.", "error")
+        msg = "업로드할 ICPC/DOMjudge 문제 또는 콘테스트 패키지(.zip) 파일을 선택해 주세요."
+        if wants_json:
+            return JSONResponse(
+                {
+                    "stage": "패키지 검증",
+                    "message": msg,
+                    "imported": [],
+                    "failed": [{"id": "", "label": "", "stage": "패키지 검증", "message": msg}],
+                    "warnings": [],
+                },
+                status_code=400,
+            )
+        flash(request, f"[패키지 검증] {msg}", "error")
         return render(
-            request, conn, "admin/problem_import.html", next_id=next_problem_id(conn), form_data=form_data
+            request,
+            conn,
+            "admin/problem_import.html",
+            next_id=next_problem_id(conn),
+            form_data=form_data,
+            contest_result=None,
+        )
+
+    max_read = max(config.MAX_ZIP_UPLOAD_BYTES, config.MAX_CONTEST_ZIP_UPLOAD_BYTES)
+    try:
+        raw_zip = await upload.read(max_read + 1)
+    finally:
+        await upload.close()
+
+    if problem_package.is_contest_package_zip(raw_zip):
+        try:
+            res = problem_package.import_contest_package(
+                conn,
+                raw_zip,
+                category=category,
+                is_public=is_public,
+                source_override=source_override,
+                stop_on_error=False,
+                filename=upload.filename or "",
+            )
+        except problem_package.PackageImportError as e:
+            if wants_json:
+                return JSONResponse(
+                    {
+                        "stage": e.stage,
+                        "message": e.message,
+                        "imported": [],
+                        "failed": [{"id": "", "label": "", "stage": e.stage, "message": e.message}],
+                        "warnings": [],
+                    },
+                    status_code=400,
+                )
+            flash(request, str(e), "error")
+            return render(
+                request,
+                conn,
+                "admin/problem_import.html",
+                next_id=next_problem_id(conn),
+                form_data=form_data,
+                contest_result=None,
+            )
+
+        if pid_raw:
+            res["warnings"].append("콘테스트 일괄 임포트에서는 문제 번호 지정이 무시되며 순차적으로 자동 부여됩니다.")
+
+        if wants_json:
+            return JSONResponse({"mode": "contest", **res})
+
+        ok_cnt = len(res["imported"])
+        fail_cnt = len(res["failed"])
+        if ok_cnt > 0 and fail_cnt == 0:
+            flash(request, f"콘테스트 패키지에서 문제 {ok_cnt}개를 모두 등록했습니다.", "success")
+        elif ok_cnt > 0 and fail_cnt > 0:
+            flash(request, f"콘테스트 패키지 일괄 임포트 완료: 성공 {ok_cnt}개, 실패 {fail_cnt}개", "info")
+        else:
+            flash(request, f"콘테스트 패키지에서 등록에 성공한 문제가 없습니다. (실패 {fail_cnt}개)", "error")
+
+        return render(
+            request,
+            conn,
+            "admin/problem_import.html",
+            next_id=next_problem_id(conn),
+            form_data=form_data,
+            contest_result=res,
         )
 
     pid_override: int | None = None
     if pid_raw:
         if not pid_raw.isdigit():
-            flash(request, "[메타데이터 파싱] 문제 번호는 양의 정수만 입력할 수 있습니다.", "error")
+            msg = "문제 번호는 양의 정수만 입력할 수 있습니다."
+            if wants_json:
+                return JSONResponse(
+                    {
+                        "stage": "메타데이터 파싱",
+                        "message": msg,
+                        "imported": [],
+                        "failed": [{"id": "", "label": "", "stage": "메타데이터 파싱", "message": msg}],
+                        "warnings": [],
+                    },
+                    status_code=400,
+                )
+            flash(request, f"[메타데이터 파싱] {msg}", "error")
             return render(
-                request, conn, "admin/problem_import.html", next_id=next_problem_id(conn), form_data=form_data
+                request,
+                conn,
+                "admin/problem_import.html",
+                next_id=next_problem_id(conn),
+                form_data=form_data,
+                contest_result=None,
             )
         pid_override = int(pid_raw)
 
-    raw_zip = await upload.read(config.MAX_ZIP_UPLOAD_BYTES + 1)
     try:
         res = problem_package.import_package(
             conn,
@@ -204,19 +314,48 @@ async def import_problem_package(request: Request, conn: sqlite3.Connection = De
             category=category,
             is_public=is_public,
             problem_id=pid_override,
+            source_override=source_override,
         )
     except problem_package.PackageImportError as e:
+        if wants_json:
+            return JSONResponse(
+                {
+                    "stage": e.stage,
+                    "message": e.message,
+                    "imported": [],
+                    "failed": [{"id": "", "label": "", "stage": e.stage, "message": e.message}],
+                    "warnings": [],
+                },
+                status_code=400,
+            )
         flash(request, str(e), "error")
         return render(
-            request, conn, "admin/problem_import.html", next_id=next_problem_id(conn), form_data=form_data
+            request,
+            conn,
+            "admin/problem_import.html",
+            next_id=next_problem_id(conn),
+            form_data=form_data,
+            contest_result=None,
+        )
+
+    if wants_json:
+        return JSONResponse(
+            {
+                "mode": "single",
+                "imported": [res],
+                "failed": [],
+                "warnings": res["warnings"],
+                **res,
+            }
         )
 
     cat_label = config.PROBLEM_CATEGORIES[res["category"]]["label"]
     spj_note = f", 스페셜 저지({res['compare_script_id']})" if res["is_special_judge"] else ""
+    src_note = f", 출처: {res['source']}" if res.get("source") else ""
     flash(
         request,
         f"{res['problem_id']}번 문제 '{res['title']}'을(를) 패키지에서 등록했습니다. "
-        f"(구분: {cat_label}, 예제 {res['sample_count']}개 · 비공개 {res['secret_count']}개{spj_note})",
+        f"(구분: {cat_label}, 예제 {res['sample_count']}개 · 비공개 {res['secret_count']}개{spj_note}{src_note})",
         "success",
     )
     for w in res["warnings"]:
@@ -230,7 +369,7 @@ def new_problem_form(request: Request, conn: sqlite3.Connection = Depends(get_db
     p = {
         "id": "", "title": "", "source": "", "description": "", "input_spec": "", "output_spec": "",
         "hint": "", "time_limit_ms": 1000, "memory_limit_mb": 256, "is_public": 1,
-        "category": "OFFICIAL", "is_special_judge": 0,
+        "category": "OFFICIAL", "is_special_judge": 0, "pass_limit": 1,
         "validator_lang": "python3", "validator_code": "", "validator_filename": "",
     }
     return render(request, conn, "admin/problem_form.html", p=p, is_new=True,
@@ -251,12 +390,12 @@ async def create_problem(request: Request, conn: sqlite3.Connection = Depends(ge
             ts = now()
             conn.execute(
                 "INSERT INTO problems (id, title, source, description, input_spec, output_spec, hint,"
-                " time_limit_ms, memory_limit_mb, is_public, category, is_special_judge,"
+                " time_limit_ms, memory_limit_mb, is_public, category, is_special_judge, pass_limit,"
                 " validator_lang, validator_code, validator_filename, created_at, updated_at)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (pid, values["title"], values["source"], values["description"], values["input_spec"],
                  values["output_spec"], values["hint"], values["time_limit_ms"], values["memory_limit_mb"],
-                 values["is_public"], values["category"], values["is_special_judge"],
+                 values["is_public"], values["category"], values["is_special_judge"], values["pass_limit"],
                  values["validator_lang"], values["validator_code"], values["validator_filename"], ts, ts),
             )
     if error:
@@ -287,11 +426,11 @@ async def edit_problem(request: Request, problem_id: int, conn: sqlite3.Connecti
         return render(request, conn, "admin/problem_form.html", p=values, is_new=False)
     conn.execute(
         "UPDATE problems SET title=?, source=?, description=?, input_spec=?, output_spec=?, hint=?,"
-        " time_limit_ms=?, memory_limit_mb=?, is_public=?, category=?, is_special_judge=?,"
+        " time_limit_ms=?, memory_limit_mb=?, is_public=?, category=?, is_special_judge=?, pass_limit=?,"
         " validator_lang=?, validator_code=?, validator_filename=?, validator_files_json=?, updated_at=? WHERE id=?",
         (values["title"], values["source"], values["description"], values["input_spec"], values["output_spec"],
          values["hint"], values["time_limit_ms"], values["memory_limit_mb"], values["is_public"],
-         values["category"], values["is_special_judge"], values["validator_lang"],
+         values["category"], values["is_special_judge"], values["pass_limit"], values["validator_lang"],
          values["validator_code"], values["validator_filename"], values["validator_files_json"], now(), problem_id),
     )
     flash(request, "저장되었습니다.", "success")
@@ -309,6 +448,7 @@ def delete_problem(request: Request, problem_id: int, confirm: str = Form(""),
     with transaction(conn):
         conn.execute("DELETE FROM problems WHERE id = ?", (problem_id,))
     testcases.delete_problem_files(problem_id)
+    assets.delete_problem_assets(problem_id)
     flash(request, f"{problem_id}번 문제를 삭제했습니다.", "success")
     return RedirectResponse("/admin", status_code=303)
 

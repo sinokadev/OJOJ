@@ -508,6 +508,15 @@ textarea:focus {
   text-align: left;
 }
 .statement .md thead th { background: var(--surface); font-weight: 600; }
+.statement .md img {
+  max-width: 100%;
+  max-height: 520px;
+  width: auto;
+  height: auto;
+  display: block;
+  margin: var(--sp-4) auto;
+  border-radius: var(--radius-md);
+}
 
 .samples {
   display: grid;

@@ -10,9 +10,9 @@ from datetime import date, datetime, timedelta
 from urllib.parse import urlencode
 
 from fastapi import APIRouter, Depends, Form, HTTPException, Request
-from fastapi.responses import JSONResponse, RedirectResponse
+from fastapi.responses import JSONResponse, RedirectResponse, Response
 
-from .. import config, db, judging, ratelimit, testcases
+from .. import assets, config, db, judging, ratelimit, testcases
 from ..db import get_db, now
 from ..markdown_render import render_markdown
 from ..security import (
@@ -201,6 +201,27 @@ def problem_detail(request: Request, problem_id: int, conn: sqlite3.Connection =
     html = {k: render_markdown(p[k]) for k in ("description", "input_spec", "output_spec", "hint")}
     return render(request, conn, "problem.html", p=p, html=html, samples=samples,
                   stats=dict(stats, ratio=ratio(stats["ac_count"], stats["judged_count"])))
+
+
+@router.get("/problems/{problem_id}/assets/{filename}")
+def problem_asset(request: Request, problem_id: int, filename: str, conn: sqlite3.Connection = Depends(get_db)):
+    user = current_user(request, conn)
+    get_visible_problem(conn, problem_id, user)
+    mtype = assets.media_type_for(filename)
+    if not mtype:
+        raise HTTPException(404, "파일을 찾을 수 없습니다.")
+    target = assets.asset_path(problem_id, filename)
+    if target is None or not target.is_file():
+        raise HTTPException(404, "파일을 찾을 수 없습니다.")
+    return Response(
+        target.read_bytes(),
+        media_type=mtype,
+        headers={
+            "X-Content-Type-Options": "nosniff",
+            "Content-Security-Policy": "sandbox",
+            "Cache-Control": "private, max-age=3600",
+        },
+    )
 
 
 # --------------------------------------------------------------------------- submit

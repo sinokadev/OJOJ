@@ -15,6 +15,7 @@ REPO_DIR = SERVER_DIR.parent
 DATA_DIR = Path(os.environ.get("OJ_DATA_DIR", REPO_DIR / "data")).resolve()
 DB_PATH = DATA_DIR / "oj.sqlite3"
 TESTCASE_DIR = DATA_DIR / "testcases"
+ASSETS_DIR = DATA_DIR / "assets"
 SECRET_KEY_FILE = DATA_DIR / "secret_key"
 RESTAPI_SECRET_FILE = DATA_DIR / "restapi.secret"
 CONFIG_FILE = Path(os.environ.get("OJ_CONFIG_FILE", DATA_DIR / "config.toml")).resolve()
@@ -143,6 +144,11 @@ MAX_TESTCASE_FILE_BYTES = int(os.environ.get("OJ_MAX_TESTCASE_FILE_BYTES", str(1
 MAX_ZIP_UPLOAD_BYTES = int(os.environ.get("OJ_MAX_ZIP_UPLOAD_BYTES", str(256 * 1024 * 1024)))
 MAX_ZIP_UNCOMPRESSED_BYTES = int(os.environ.get("OJ_MAX_ZIP_UNCOMPRESSED_BYTES", str(512 * 1024 * 1024)))
 MAX_ZIP_FILES = 500
+MAX_CONTEST_ZIP_UPLOAD_BYTES = int(os.environ.get("OJ_MAX_CONTEST_ZIP_UPLOAD_BYTES", str(1024 * 1024 * 1024)))
+MAX_CONTEST_ZIP_UNCOMPRESSED_BYTES = int(
+    os.environ.get("OJ_MAX_CONTEST_ZIP_UNCOMPRESSED_BYTES", str(2048 * 1024 * 1024))
+)
+MAX_CONTEST_ZIP_FILES = int(os.environ.get("OJ_MAX_CONTEST_ZIP_FILES", "20000"))
 DEFAULT_OUTPUT_LIMIT_KB = int(os.environ.get("OJ_OUTPUT_LIMIT_KB", str(128 * 1024)))  # 128 MiB
 STALE_JUDGING_INITIAL_SECONDS = int(os.environ.get("OJ_STALE_JUDGING_INITIAL_SECONDS", "120"))
 STALE_JUDGING_TIMEOUT_SECONDS = int(os.environ.get("OJ_STALE_JUDGING_TIMEOUT_SECONDS", "300"))
@@ -214,6 +220,7 @@ RUNRESULT_MAP = {
 def ensure_data_dir() -> None:
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     TESTCASE_DIR.mkdir(parents=True, exist_ok=True)
+    ASSETS_DIR.mkdir(parents=True, exist_ok=True)
 
 
 def _write_private(path: Path, content: str) -> None:

@@ -109,7 +109,7 @@ def assign_next(conn: sqlite3.Connection, hostname: str) -> dict | None:
             return None
         sub = conn.execute(
             "SELECT s.*, p.time_limit_ms, p.memory_limit_mb, p.is_special_judge,"
-            " p.validator_code, p.validator_files_json"
+            " p.pass_limit, p.validator_code, p.validator_files_json"
             " FROM submissions s"
             " JOIN problems p ON p.id = s.problem_id"
             " WHERE s.result = 'PD' ORDER BY s.id LIMIT 1"
@@ -147,6 +147,7 @@ def assign_next(conn: sqlite3.Connection, hostname: str) -> dict | None:
         and ((sub["validator_code"] or "").strip() or (sub["validator_files_json"] or "").strip())
     )
     compare_id = executables.problem_compare_id(sub["problem_id"]) if use_spj else "compare"
+    pass_limit = max(1, int(sub["pass_limit"] or 1)) if use_spj else 1
     return {
         "submitid": sub["id"],
         "cid": config.ARCHIVE_CID,
@@ -161,6 +162,7 @@ def assign_next(conn: sqlite3.Connection, hostname: str) -> dict | None:
         "maxruntime": round(maxruntime, 3),
         "memlimit": sub["memory_limit_mb"] * 1024,
         "outputlimit": config.DEFAULT_OUTPUT_LIMIT_KB,
+        "pass_limit": pass_limit,
         "run": "run",
         "compare": compare_id,
         "compare_args": "",

@@ -283,59 +283,106 @@ class JudgeDaemon:
         compare_run: Path | None = None
         if compare_id != "compare":
             compare_run = self.fetch_compare_executable(compare_id, j.get("compare_md5sum") or "")
+        pass_limit = max(1, int(j.get("pass_limit") or 1)) if compare_run is not None else 1
 
         final = "correct"
         for idx, tc in enumerate(testcases, 1):
             inp, ans = self.fetch_testcase(tc)
             out = workdir / "program.out"
             err = workdir / "program.err"
-            for f in (out, err):
-                f.unlink(missing_ok=True)
-            res = self.sandbox.run(
-                run_cmd,
-                workdir,
-                Limits(
-                    cpu_seconds=tl,
-                    wall_seconds=tl * 2 + 1,
-                    memory_bytes=memlimit_bytes + lang.as_slack_bytes,
-                    stack_bytes=memlimit_bytes,
-                    fsize_bytes=outputlimit_bytes + 1,
-                ),
-                stdin=inp,
-                stdout=out,
-                stderr=err,
-            )
-            result = classify(res, memlimit_bytes, outputlimit_bytes, out, err)
-            diff = ""
-            if result is None:
-                if compare_run is not None:
-                    if not out.exists():
-                        out.write_bytes(b"")
-                    result, diff = self.run_custom_compare(
-                        compare_run, inp, ans, out, workdir / f"feedback-{idx}"
-                    )
-                else:
-                    actual = out.read_bytes() if out.exists() else b""
-                    expected = ans.read_bytes()
-                    if not actual.strip() and expected.strip():
-                        result, diff = "no-output", "program produced no output"
-                    else:
-                        ok, diff = compare_output(expected, actual)
-                        result = "correct" if ok else "wrong-answer"
 
+            cur_input = inp
+            prev_feedbackdir: Path | None = None
+            result = "correct"
+            diff = ""
+            last_res = None
+            max_cpu = 0.0
+            max_wall = 0.0
+            max_mem = 0
+            next_pass_pending = False
+
+            for pass_cnt in range(1, pass_limit + 1):
+                next_pass_pending = False
+                for f in (out, err):
+                    f.unlink(missing_ok=True)
+                feedbackdir = workdir / f"feedback-{idx}-p{pass_cnt}"
+                if pass_cnt > 1 and prev_feedbackdir is not None and prev_feedbackdir.exists():
+                    shutil.copytree(prev_feedbackdir, feedbackdir)
+                    (feedbackdir / "nextpass.in").unlink(missing_ok=True)
+                else:
+                    feedbackdir.mkdir(parents=True, exist_ok=True)
+
+                res = self.sandbox.run(
+                    run_cmd,
+                    workdir,
+                    Limits(
+                        cpu_seconds=tl,
+                        wall_seconds=tl * 2 + 1,
+                        memory_bytes=memlimit_bytes + lang.as_slack_bytes,
+                        stack_bytes=memlimit_bytes,
+                        fsize_bytes=outputlimit_bytes + 1,
+                    ),
+                    stdin=cur_input,
+                    stdout=out,
+                    stderr=err,
+                )
+                last_res = res
+                max_cpu = max(max_cpu, res.cpu_time)
+                max_wall = max(max_wall, res.wall_time)
+                max_mem = max(max_mem, res.memory_bytes)
+
+                classified = classify(res, memlimit_bytes, outputlimit_bytes, out, err)
+                diff = ""
+                if classified is None:
+                    if compare_run is not None:
+                        if not out.exists():
+                            out.write_bytes(b"")
+                        result, diff = self.run_custom_compare(
+                            compare_run, cur_input, ans, out, feedbackdir
+                        )
+                    else:
+                        actual = out.read_bytes() if out.exists() else b""
+                        expected = ans.read_bytes()
+                        if not actual.strip() and expected.strip():
+                            result, diff = "no-output", "program produced no output"
+                        else:
+                            ok, diff = compare_output(expected, actual)
+                            result = "correct" if ok else "wrong-answer"
+                else:
+                    result = classified
+
+                if result != "correct":
+                    break
+
+                nextpass_file = feedbackdir / "nextpass.in"
+                if nextpass_file.exists():
+                    feedbackdir.chmod(0o755)
+                    nextpass_file.chmod(0o644)
+                    cur_input = nextpass_file
+                    prev_feedbackdir = feedbackdir
+                    next_pass_pending = True
+                else:
+                    break
+
+            if next_pass_pending:
+                raise RuntimeError(f"output validator produced more passes than allowed ({pass_limit})")
+
+            assert last_res is not None
+            pass_note = f" passes<={pass_limit}" if pass_limit > 1 else ""
             system_msg = (
-                f"exitcode={res.exitcode} signal={res.signal} cpu={res.cpu_time:.3f}s "
-                f"wall={res.wall_time:.3f}s memory={res.memory_bytes // 1024}KB"
+                f"exitcode={last_res.exitcode} signal={last_res.signal} cpu={max_cpu:.3f}s "
+                f"wall={max_wall:.3f}s memory={max_mem // 1024}KB{pass_note}"
             )
             run = {
                 "testcaseid": str(tc["testcaseid"]),
                 "runresult": result,
-                "runtime": f"{res.cpu_time:.3f}",
+                "runtime": f"{max_cpu:.3f}",
+                "memory_kb": str(max_mem // 1024),
                 "output_run": b64(_read_tail(out)),
                 "output_error": b64(_read_tail(err)),
                 "output_system": b64(system_msg),
                 "output_diff": b64(diff),
-                "output_metadata": b64(res.meta_text),
+                "output_metadata": b64(last_res.meta_text),
             }
             log.info("j%s: testcase %d/%d (tc%s) -> %s (%s)", jid, idx, len(testcases), tc["testcaseid"], result, system_msg)
             resp = self.api.add_judging_run(self.config.hostname, jid, run)
