@@ -42,6 +42,8 @@ CREATE TABLE IF NOT EXISTS problems (
     validator_code       TEXT NOT NULL DEFAULT '',
     validator_filename   TEXT NOT NULL DEFAULT '',
     validator_files_json TEXT NOT NULL DEFAULT '',
+    statement_pdf        TEXT NOT NULL DEFAULT '',
+    prefer_pdf           INTEGER NOT NULL DEFAULT 0,
     created_at           TEXT NOT NULL,
     updated_at         TEXT NOT NULL
 );

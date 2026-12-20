@@ -846,6 +846,76 @@ class PartialFailureAndRollbackTests(_TempDBTestCase):
         assets.delete_problem_assets(pid)
         self.assertFalse((config.ASSETS_DIR / str(pid)).exists())
 
+    def test_pdf_statement_viewer_import_toggle_and_serving(self) -> None:
+        fake_pdf = b"%PDF-1.4\n1 0 obj\n<<>>\nendobj\n%%EOF\n"
+        raw_zip = _make_zip(
+            {
+                "problem.yaml": "name: PDF + TeX Prob\n",
+                "statement/problem.en.tex": "Solve the puzzle.\n\\begin{Input}\nOne integer $n$.\n\\end{Input}\n\\begin{Output}\nPrint answer.\n\\end{Output}\n",
+                "statement/problem.en.pdf": fake_pdf,
+                "data/sample/1.in": "5\n",
+                "data/sample/1.ans": "10\n",
+            }
+        )
+        res = problem_package.import_package(self.conn, raw_zip, is_public=True, prefer_pdf=True)
+        pid = res["problem_id"]
+        self.assertTrue(res["has_pdf"])
+        self.assertTrue(res["prefer_pdf"])
+
+        row = self.conn.execute("SELECT statement_pdf, prefer_pdf FROM problems WHERE id = ?", (pid,)).fetchone()
+        self.assertEqual(row["statement_pdf"], "problem.en.pdf")
+        self.assertEqual(row["prefer_pdf"], 1)
+
+        def _req(path: str, qs: str = "") -> Request:
+            return Request(
+                {
+                    "type": "http",
+                    "asgi": {"version": "3.0"},
+                    "http_version": "1.1",
+                    "method": "GET",
+                    "scheme": "http",
+                    "path": path,
+                    "raw_path": path.encode(),
+                    "query_string": qs.encode(),
+                    "headers": [],
+                    "session": {},
+                }
+            )
+
+        # Default view -> PDF.js viewer shown + toggle link to Markdown
+        resp_pdf_view = web_routes.problem_detail(_req(f"/problems/{pid}"), pid, view="", conn=self.conn)
+        body_pdf = resp_pdf_view.body.decode("utf-8")
+        self.assertIn("data-pdf-viewer", body_pdf)
+        self.assertIn(f"/problems/{pid}/statement.pdf", body_pdf)
+        self.assertIn("pdf.min.js", body_pdf)
+        self.assertIn(f"/problems/{pid}?view=md", body_pdf)
+
+        # Toggle to Markdown view -> Markdown shown + link back to PDF
+        resp_md_view = web_routes.problem_detail(_req(f"/problems/{pid}", "view=md"), pid, view="md", conn=self.conn)
+        body_md = resp_md_view.body.decode("utf-8")
+        self.assertNotIn("data-pdf-viewer", body_md)
+        self.assertIn("Solve the puzzle.", body_md)
+        self.assertIn(f"/problems/{pid}?view=pdf", body_md)
+
+        # PDF serving endpoint (inline & download)
+        pdf_resp = web_routes.problem_statement_pdf(_req(f"/problems/{pid}/statement.pdf"), pid, download=0, conn=self.conn)
+        self.assertEqual(pdf_resp.status_code, 200)
+        self.assertEqual(pdf_resp.media_type, "application/pdf")
+        self.assertEqual(pdf_resp.headers.get("x-frame-options"), "SAMEORIGIN")
+        self.assertIn("inline;", pdf_resp.headers.get("content-disposition", ""))
+        self.assertEqual(pdf_resp.body, fake_pdf)
+
+        dl_resp = web_routes.problem_statement_pdf(_req(f"/problems/{pid}/statement.pdf", "download=1"), pid, download=1, conn=self.conn)
+        self.assertIn("attachment;", dl_resp.headers.get("content-disposition", ""))
+
+        # Private problem PDF must not be accessible to anonymous users
+        self.conn.execute("UPDATE problems SET is_public = 0 WHERE id = ?", (pid,))
+        from fastapi import HTTPException
+
+        with self.assertRaises(HTTPException) as ctx:
+            web_routes.problem_statement_pdf(_req(f"/problems/{pid}/statement.pdf"), pid, download=0, conn=self.conn)
+        self.assertEqual(ctx.exception.status_code, 404)
+
 
 class AdminImportRouteTests(_TempDBTestCase):
     def setUp(self) -> None:

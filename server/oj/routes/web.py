@@ -180,7 +180,7 @@ def problem_list(request: Request, page: int = 1, q: str = "", category: str = "
 
 
 @router.get("/problems/{problem_id}")
-def problem_detail(request: Request, problem_id: int, conn: sqlite3.Connection = Depends(get_db)):
+def problem_detail(request: Request, problem_id: int, view: str = "", conn: sqlite3.Connection = Depends(get_db)):
     user = current_user(request, conn)
     p = get_visible_problem(conn, problem_id, user)
     stats = conn.execute(
@@ -198,9 +198,66 @@ def problem_detail(request: Request, problem_id: int, conn: sqlite3.Connection =
             "input": testcases.read(problem_id, t["id"], "input").decode("utf-8", "replace"),
             "output": testcases.read(problem_id, t["id"], "output").decode("utf-8", "replace"),
         })
+    pdf_name = (p["statement_pdf"] or "").strip() if "statement_pdf" in p.keys() else ""
+    pdf_path = assets.asset_path(problem_id, pdf_name) if pdf_name else None
+    has_pdf = bool(pdf_path is not None and pdf_path.is_file())
+    has_md = bool(
+        (p["description"] or "").strip()
+        or (p["input_spec"] or "").strip()
+        or (p["output_spec"] or "").strip()
+    )
+    prefer_pdf = bool(p["prefer_pdf"]) if "prefer_pdf" in p.keys() else False
+    view_mode = view.strip().lower()
+    if not has_pdf:
+        show_pdf = False
+    elif view_mode == "pdf":
+        show_pdf = True
+    elif view_mode == "md" and has_md:
+        show_pdf = False
+    else:
+        show_pdf = prefer_pdf or (not has_md)
+
     html = {k: render_markdown(p[k]) for k in ("description", "input_spec", "output_spec", "hint")}
-    return render(request, conn, "problem.html", p=p, html=html, samples=samples,
-                  stats=dict(stats, ratio=ratio(stats["ac_count"], stats["judged_count"])))
+    return render(
+        request,
+        conn,
+        "problem.html",
+        p=p,
+        html=html,
+        samples=samples,
+        has_pdf=has_pdf,
+        has_md=has_md,
+        show_pdf=show_pdf,
+        stats=dict(stats, ratio=ratio(stats["ac_count"], stats["judged_count"])),
+    )
+
+
+@router.get("/problems/{problem_id}/statement.pdf")
+def problem_statement_pdf(
+    request: Request,
+    problem_id: int,
+    download: int = 0,
+    conn: sqlite3.Connection = Depends(get_db),
+):
+    user = current_user(request, conn)
+    p = get_visible_problem(conn, problem_id, user)
+    pdf_name = (p["statement_pdf"] or "").strip() if "statement_pdf" in p.keys() else ""
+    if not pdf_name:
+        raise HTTPException(404, "PDF 지문이 등록되어 있지 않습니다.")
+    target = assets.asset_path(problem_id, pdf_name)
+    if target is None or not target.is_file():
+        raise HTTPException(404, "PDF 파일을 찾을 수 없습니다.")
+    disp = "attachment" if download else "inline"
+    return Response(
+        target.read_bytes(),
+        media_type="application/pdf",
+        headers={
+            "Content-Disposition": f'{disp}; filename="problem-{problem_id}.pdf"',
+            "X-Content-Type-Options": "nosniff",
+            "X-Frame-Options": "SAMEORIGIN",
+            "Cache-Control": "private, max-age=3600",
+        },
+    )
 
 
 @router.get("/problems/{problem_id}/assets/{filename}")

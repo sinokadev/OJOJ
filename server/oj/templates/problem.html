@@ -1,5 +1,10 @@
 {% extends "base.html" %}
 {% block title %}{{ p.id }}번: {{ p.title }} - {{ site_name }}{% endblock %}
+{% block head_extra %}
+{% if show_pdf %}
+  <script defer src="https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.min.js"></script>
+{% endif %}
+{% endblock %}
 {% block content %}
 <div class="problem-head">
   <h1>
@@ -13,6 +18,11 @@
   <div class="actions">
     <a class="btn btn-primary" href="/problems/{{ p.id }}/submit">제출</a>
     <a class="btn" href="/submissions?problem_id={{ p.id }}">채점 현황</a>
+    {% if has_pdf and not show_pdf %}
+      <a class="btn" href="/problems/{{ p.id }}?view=pdf">PDF 지문</a>
+    {% elif show_pdf and has_md %}
+      <a class="btn" href="/problems/{{ p.id }}?view=md">마크다운 보기</a>
+    {% endif %}
     {% if user and user.is_admin %}
       <a class="btn" href="/admin/problems/{{ p.id }}/edit">수정</a>
       <a class="btn" href="/admin/problems/{{ p.id }}/testcases">테스트케이스</a>
@@ -33,6 +43,41 @@
 </table>
 
 <section class="statement math">
+  {% if show_pdf %}
+  <div class="pdf-toolbar">
+    <div class="pdf-toolbar-left">
+      <strong>PDF 지문</strong>
+      <span class="muted small" data-pdf-info>불러오는 중...</span>
+    </div>
+    <div class="pdf-toolbar-actions">
+      <button type="button" class="btn small" data-pdf-zoom="-0.15" title="축소">-</button>
+      <span class="pdf-zoom-label small" data-pdf-zoom-label>맞춤</span>
+      <button type="button" class="btn small" data-pdf-zoom="0.15" title="확대">+</button>
+      <button type="button" class="btn small" data-pdf-fit>너비 맞춤</button>
+      <a class="btn small" href="/problems/{{ p.id }}/statement.pdf" target="_blank" rel="noopener">새 탭</a>
+      <a class="btn small" href="/problems/{{ p.id }}/statement.pdf?download=1">다운로드</a>
+      {% if has_md %}
+        <a class="btn small" href="/problems/{{ p.id }}?view=md">마크다운 보기</a>
+      {% endif %}
+    </div>
+  </div>
+  <div
+    class="pdf-viewer"
+    data-pdf-viewer
+    data-pdf-url="/problems/{{ p.id }}/statement.pdf"
+    data-pdf-worker="https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.worker.min.js"
+  >
+    <div class="pdf-status muted small" data-pdf-status>PDF 지문을 불러오는 중입니다...</div>
+    <div class="pdf-pages" data-pdf-pages></div>
+    <div class="pdf-fallback hidden" data-pdf-fallback>
+      <iframe class="pdf-fallback-frame" src="/problems/{{ p.id }}/statement.pdf" title="{{ p.title }} PDF"></iframe>
+      <p class="muted small" style="margin:8px 0 0; text-align:center">
+        PDF가 표시되지 않으면 <a href="/problems/{{ p.id }}/statement.pdf" target="_blank" rel="noopener">새 탭에서 열기</a> 또는
+        <a href="/problems/{{ p.id }}/statement.pdf?download=1">다운로드</a>를 이용해 주세요.
+      </p>
+    </div>
+  </div>
+  {% else %}
   <h2>문제</h2>
   <div class="md markdown-body">{{ html.description | safe }}</div>
 
@@ -41,6 +86,7 @@
 
   <h2>출력</h2>
   <div class="md markdown-body">{{ html.output_spec | safe }}</div>
+  {% endif %}
 
   {% for s in samples %}
   <div class="samples">
@@ -55,7 +101,7 @@
   </div>
   {% endfor %}
 
-  {% if html.hint %}
+  {% if html.hint and not show_pdf %}
   <h2>힌트</h2>
   <div class="md markdown-body">{{ html.hint | safe }}</div>
   {% endif %}

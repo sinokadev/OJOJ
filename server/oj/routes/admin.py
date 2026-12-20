@@ -117,7 +117,36 @@ async def _problem_form_values(form, existing: sqlite3.Row | None = None) -> tup
     # Keep multi-file bundle unless validator_code was modified or a new file was uploaded
     values["validator_files_json"] = existing_bundle if (existing_bundle and values["validator_code"] == existing_code) else ""
 
+    existing_pdf = (existing["statement_pdf"] or "") if (existing is not None and "statement_pdf" in existing.keys()) else ""
+    values["statement_pdf"] = existing_pdf
+    values["prefer_pdf"] = 1 if form.get("prefer_pdf") else 0
+    values["_pdf_upload_bytes"] = None
+    values["_pdf_upload_name"] = ""
+    values["_pdf_remove"] = bool(form.get("remove_statement_pdf"))
+    if values["_pdf_remove"]:
+        values["statement_pdf"] = ""
+
     error = None
+    pdf_upload = form.get("statement_pdf_file")
+    if pdf_upload is not None and hasattr(pdf_upload, "filename") and pdf_upload.filename:
+        raw_pdf = await pdf_upload.read(assets.MAX_ASSET_BYTES + 1)
+        if len(raw_pdf) > assets.MAX_ASSET_BYTES:
+            return values, f"PDF 지문 파일은 최대 {assets.MAX_ASSET_BYTES // (1024 * 1024)}MB 까지 업로드할 수 있습니다."
+        if not raw_pdf.startswith(b"%PDF-"):
+            return values, "올바른 PDF 파일(%PDF-)만 업로드할 수 있습니다."
+        safe_pdf = assets.sanitize_filename(Path(pdf_upload.filename).name)
+        if not safe_pdf or not safe_pdf.lower().endswith(".pdf"):
+            safe_pdf = "statement.pdf"
+        values["_pdf_upload_bytes"] = raw_pdf
+        values["_pdf_upload_name"] = safe_pdf
+        values["statement_pdf"] = safe_pdf
+        values["_pdf_remove"] = False
+        # Auto-enable PDF display when uploading a PDF if markdown description is empty
+        if not values["description"].strip() and not form.get("prefer_pdf"):
+            values["prefer_pdf"] = 1
+
+    if not values["statement_pdf"]:
+        values["prefer_pdf"] = 0
     upload = form.get("validator_file")
     if upload is not None and hasattr(upload, "filename") and upload.filename:
         raw = await upload.read(config.MAX_VALIDATOR_BYTES + 1)
@@ -179,7 +208,7 @@ def import_problem_form(request: Request, conn: sqlite3.Connection = Depends(get
         conn,
         "admin/problem_import.html",
         next_id=next_problem_id(conn),
-        form_data={"id": "", "source": "", "category": "OFFICIAL", "is_public": True},
+        form_data={"id": "", "source": "", "category": "OFFICIAL", "is_public": True, "prefer_pdf": True},
         contest_result=None,
     )
 
@@ -193,7 +222,14 @@ async def import_problem_package(request: Request, conn: sqlite3.Connection = De
     source_override = str(form.get("source") or "").strip()
     category = str(form.get("category") or "OFFICIAL").strip().upper()
     is_public = bool(form.get("is_public"))
-    form_data = {"id": pid_raw, "source": source_override, "category": category, "is_public": is_public}
+    prefer_pdf = bool(form.get("prefer_pdf"))
+    form_data = {
+        "id": pid_raw,
+        "source": source_override,
+        "category": category,
+        "is_public": is_public,
+        "prefer_pdf": prefer_pdf,
+    }
 
     upload = form.get("package")
     if upload is None or not hasattr(upload, "filename") or not upload.filename:
@@ -235,6 +271,7 @@ async def import_problem_package(request: Request, conn: sqlite3.Connection = De
                 source_override=source_override,
                 stop_on_error=False,
                 filename=upload.filename or "",
+                prefer_pdf=prefer_pdf,
             )
         except problem_package.PackageImportError as e:
             if wants_json:
@@ -316,6 +353,7 @@ async def import_problem_package(request: Request, conn: sqlite3.Connection = De
             is_public=is_public,
             problem_id=pid_override,
             source_override=source_override,
+            prefer_pdf=prefer_pdf,
         )
     except problem_package.PackageImportError as e:
         if wants_json:
@@ -372,6 +410,7 @@ def new_problem_form(request: Request, conn: sqlite3.Connection = Depends(get_db
         "hint": "", "time_limit_ms": 1000, "memory_limit_mb": 256, "is_public": 1,
         "category": "OFFICIAL", "is_special_judge": 0, "is_interactive": 0, "pass_limit": 1,
         "validator_lang": "python3", "validator_code": "", "validator_filename": "",
+        "statement_pdf": "", "prefer_pdf": 0,
     }
     return render(request, conn, "admin/problem_form.html", p=p, is_new=True,
                   next_id=next_problem_id(conn))
@@ -388,17 +427,19 @@ async def create_problem(request: Request, conn: sqlite3.Connection = Depends(ge
         if not error and conn.execute("SELECT 1 FROM problems WHERE id = ?", (pid,)).fetchone():
             error = f"{pid}번 문제가 이미 존재합니다."
         if not error:
+            if values["_pdf_upload_bytes"] is not None:
+                values["statement_pdf"] = assets.save_asset(pid, values["_pdf_upload_name"], values["_pdf_upload_bytes"])
             ts = now()
             conn.execute(
                 "INSERT INTO problems (id, title, source, description, input_spec, output_spec, hint,"
                 " time_limit_ms, memory_limit_mb, is_public, category, is_special_judge, is_interactive, pass_limit,"
-                " validator_lang, validator_code, validator_filename, created_at, updated_at)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                " validator_lang, validator_code, validator_filename, statement_pdf, prefer_pdf, created_at, updated_at)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (pid, values["title"], values["source"], values["description"], values["input_spec"],
                  values["output_spec"], values["hint"], values["time_limit_ms"], values["memory_limit_mb"],
                  values["is_public"], values["category"], values["is_special_judge"], values["is_interactive"],
                  values["pass_limit"], values["validator_lang"], values["validator_code"],
-                 values["validator_filename"], ts, ts),
+                 values["validator_filename"], values["statement_pdf"], values["prefer_pdf"], ts, ts),
             )
     if error:
         flash(request, error, "error")
@@ -426,15 +467,30 @@ async def edit_problem(request: Request, problem_id: int, conn: sqlite3.Connecti
         flash(request, error, "error")
         values["id"] = problem_id
         return render(request, conn, "admin/problem_form.html", p=values, is_new=False)
+    old_pdf = (existing["statement_pdf"] or "") if "statement_pdf" in existing.keys() else ""
+    if values["_pdf_upload_bytes"] is not None:
+        saved_pdf = assets.save_asset(problem_id, values["_pdf_upload_name"], values["_pdf_upload_bytes"])
+        if old_pdf and old_pdf != saved_pdf:
+            old_path = assets.asset_path(problem_id, old_pdf)
+            if old_path is not None:
+                old_path.unlink(missing_ok=True)
+        values["statement_pdf"] = saved_pdf
+    elif values["_pdf_remove"] and old_pdf:
+        old_path = assets.asset_path(problem_id, old_pdf)
+        if old_path is not None:
+            old_path.unlink(missing_ok=True)
+        values["statement_pdf"] = ""
+        values["prefer_pdf"] = 0
     conn.execute(
         "UPDATE problems SET title=?, source=?, description=?, input_spec=?, output_spec=?, hint=?,"
         " time_limit_ms=?, memory_limit_mb=?, is_public=?, category=?, is_special_judge=?, is_interactive=?, pass_limit=?,"
-        " validator_lang=?, validator_code=?, validator_filename=?, validator_files_json=?, updated_at=? WHERE id=?",
+        " validator_lang=?, validator_code=?, validator_filename=?, validator_files_json=?,"
+        " statement_pdf=?, prefer_pdf=?, updated_at=? WHERE id=?",
         (values["title"], values["source"], values["description"], values["input_spec"], values["output_spec"],
          values["hint"], values["time_limit_ms"], values["memory_limit_mb"], values["is_public"],
          values["category"], values["is_special_judge"], values["is_interactive"], values["pass_limit"],
          values["validator_lang"], values["validator_code"], values["validator_filename"],
-         values["validator_files_json"], now(), problem_id),
+         values["validator_files_json"], values["statement_pdf"], values["prefer_pdf"], now(), problem_id),
     )
     flash(request, "저장되었습니다.", "success")
     return RedirectResponse(f"/admin/problems/{problem_id}/edit", status_code=303)

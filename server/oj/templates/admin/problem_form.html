@@ -86,6 +86,35 @@
     </div>
   </fieldset>
 
+  <fieldset class="spj-fieldset">
+    <legend>PDF 지문 (선택)</legend>
+    <div class="row">
+      <label>PDF 파일 업로드 <span class="muted small">(.pdf, 최대 20MB)</span>
+        <input type="file" name="statement_pdf_file" accept=".pdf,application/pdf">
+      </label>
+      <label class="check">
+        <input type="checkbox" name="prefer_pdf" value="1" {% if p.prefer_pdf %}checked{% endif %}>
+        마크다운 대신 PDF 뷰어로 기본 표시
+      </label>
+    </div>
+    {% if p.statement_pdf %}
+      <div class="row" style="margin-top:6px">
+        <span class="muted small">
+          현재 등록된 PDF: <code>{{ p.statement_pdf }}</code>
+          {% if not is_new %}
+            · <a href="/problems/{{ p.id }}/statement.pdf" target="_blank" rel="noopener">PDF 미리보기</a>
+          {% endif %}
+        </span>
+        <label class="check small">
+          <input type="checkbox" name="remove_statement_pdf" value="1"> 기존 PDF 삭제
+        </label>
+      </div>
+    {% endif %}
+    <p class="muted small" style="margin-bottom:0">
+      PDF를 등록하면 문제 화면에서 PDF.js 뷰어로 원본 지문을 그대로 보여줄 수 있습니다. 마크다운 본문도 함께 입력해 두면 사용자가 화면에서 PDF/마크다운을 전환할 수 있습니다.
+    </p>
+  </fieldset>
+
   <p class="muted small">본문은 Markdown 으로 작성하며 <code>$...$</code>, <code>$$...$$</code> 로 KaTeX 수식을 쓸 수 있습니다. 예제 입출력은 테스트케이스 화면에서 "예제"로 지정한 케이스가 표시됩니다.</p>
   <label>문제 <textarea name="description" rows="10">{{ p.description }}</textarea></label>
   <label>입력 <textarea name="input_spec" rows="5">{{ p.input_spec }}</textarea></label>

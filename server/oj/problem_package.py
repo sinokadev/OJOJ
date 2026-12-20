@@ -180,6 +180,8 @@ class ParsedPackage:
     validator_files_json: str = ""
     testcases: list[ParsedTestcase] = field(default_factory=list)
     assets: dict[str, bytes] = field(default_factory=dict)
+    statement_pdf: str = ""
+    prefer_pdf: bool = False
     warnings: list[str] = field(default_factory=list)
     problem_key: str = ""
     label: str = ""
@@ -2462,6 +2464,8 @@ def _parse_package_files(
     inferred_title = ""
     description = input_spec = output_spec = hint = ""
     statement_assets: dict[str, bytes] = {}
+    statement_pdf = ""
+    prefer_pdf = False
 
     md_pick = _pick_preferred_statement(raw_files, (".md", ".markdown"))
     tex_pick = _pick_preferred_statement(raw_files, (".tex",))
@@ -2489,15 +2493,25 @@ def _parse_package_files(
             txt_pick[1].decode("utf-8", "replace")
         )
     elif pdf_pick is not None:
+        prefer_pdf = True
         extracted_pdf = _extract_pdf_statement(pdf_pick[1])
         if extracted_pdf is not None:
             inferred_title, description, input_spec, output_spec, hint = extracted_pdf
             warnings.append(
-                f"본문이 PDF({pdf_pick[0]})로만 제공되어 텍스트를 자동 추출했습니다. 수식이나 그림을 확인해 주세요."
+                f"본문이 PDF({pdf_pick[0]})로만 제공되어 PDF 뷰어로 기본 표시하며, 텍스트도 함께 추출했습니다."
             )
         else:
-            description = f"문제 본문이 PDF(`{pdf_pick[0]}`)로만 제공되어 있습니다. 수정 화면에서 본문을 입력해 주세요."
-            warnings.append("Markdown/LaTeX 없이 PDF만 있어 본문은 직접 확인이 필요합니다.")
+            warnings.append(f"본문이 PDF({pdf_pick[0]})로만 제공되어 PDF 뷰어로 표시합니다.")
+
+    # Always preserve the original statement PDF as an asset when present in the package
+    if pdf_pick is not None and pdf_pick[1] and len(pdf_pick[1]) <= assets.MAX_ASSET_BYTES:
+        cand_pdf_name = assets.sanitize_filename(Path(pdf_pick[0]).name) or "statement.pdf"
+        if not cand_pdf_name.lower().endswith(".pdf"):
+            cand_pdf_name = "statement.pdf"
+        if cand_pdf_name in statement_assets and statement_assets[cand_pdf_name] != pdf_pick[1]:
+            cand_pdf_name = "statement.pdf"
+        statement_assets[cand_pdf_name] = pdf_pick[1]
+        statement_pdf = cand_pdf_name
 
     # Resolve title: problem.yaml -> domjudge-problem.ini -> problems.yaml -> statement title
     title = _extract_localized_text(yaml_meta.get("name"))
@@ -2700,6 +2714,8 @@ def _parse_package_files(
         validator_files_json=val_files_json,
         testcases=parsed_tcs,
         assets=statement_assets,
+        statement_pdf=statement_pdf,
+        prefer_pdf=prefer_pdf,
         warnings=warnings,
         problem_key=problem_key,
         label=label,
@@ -3020,6 +3036,7 @@ def _import_parsed_package(
     category: str,
     is_public: bool,
     problem_id: int | None = None,
+    prefer_pdf: bool = False,
 ) -> dict:
     """Atomically insert a single ParsedPackage into DB, testcase store, and judgehost executable store."""
     allocated_pid: int | None = None
@@ -3032,9 +3049,11 @@ def _import_parsed_package(
                 raise PackageImportError("DB 저장 및 DOMjudge 동기화", f"{pid}번 문제가 이미 존재합니다.")
             allocated_pid = pid
             saved_asset_map: dict[str, str] = {}
+            saved_name_map: dict[str, str] = {}
             for orig_name, asset_bytes in pkg.assets.items():
                 saved_name = assets.save_asset(pid, orig_name, asset_bytes)
                 saved_asset_map[orig_name] = f"/problems/{pid}/assets/{saved_name}"
+                saved_name_map[orig_name] = saved_name
 
             def _bind_asset_urls(md_text: str) -> str:
                 if not md_text or "{{OJ_ASSET:" not in md_text:
@@ -3048,14 +3067,16 @@ def _import_parsed_package(
             input_spec = _bind_asset_urls(pkg.input_spec)
             output_spec = _bind_asset_urls(pkg.output_spec)
             hint = _bind_asset_urls(pkg.hint)
+            saved_pdf = saved_name_map.get(pkg.statement_pdf, "") if pkg.statement_pdf else ""
+            use_pdf = 1 if (saved_pdf and (prefer_pdf or pkg.prefer_pdf)) else 0
 
             ts = now()
             conn.execute(
                 "INSERT INTO problems (id, title, source, description, input_spec, output_spec, hint,"
                 " time_limit_ms, memory_limit_mb, is_public, category, is_special_judge, is_interactive, pass_limit,"
                 " validator_lang, validator_code, validator_filename, validator_files_json,"
-                " created_at, updated_at)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                " statement_pdf, prefer_pdf, created_at, updated_at)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     pid,
                     pkg.title,
@@ -3075,6 +3096,8 @@ def _import_parsed_package(
                     pkg.validator_code,
                     pkg.validator_filename,
                     pkg.validator_files_json,
+                    saved_pdf,
+                    use_pdf,
                     ts,
                     ts,
                 ),
@@ -3119,6 +3142,8 @@ def _import_parsed_package(
         "is_special_judge": pkg.is_special_judge,
         "is_interactive": pkg.is_interactive,
         "pass_limit": pkg.pass_limit,
+        "has_pdf": bool(saved_pdf),
+        "prefer_pdf": bool(use_pdf),
         "compare_script_id": (
             executables.problem_run_id(allocated_pid)
             if (pkg.is_special_judge and pkg.is_interactive)
@@ -3138,6 +3163,7 @@ def import_package(
     is_public: bool = True,
     problem_id: int | None = None,
     source_override: str = "",
+    prefer_pdf: bool = False,
 ) -> dict:
     """Parse and atomically import a single ICPC/DOMjudge package into DB and judgehost executable store."""
     cat = (category or "OFFICIAL").strip().upper()
@@ -3145,7 +3171,9 @@ def import_package(
         raise PackageImportError("메타데이터 파싱", f"유효하지 않은 문제 구분입니다: '{category}'")
 
     pkg = parse_package_zip(raw_zip, source_override=source_override)
-    return _import_parsed_package(conn, pkg, category=cat, is_public=is_public, problem_id=problem_id)
+    return _import_parsed_package(
+        conn, pkg, category=cat, is_public=is_public, problem_id=problem_id, prefer_pdf=prefer_pdf
+    )
 
 
 def import_contest_package(
@@ -3157,6 +3185,7 @@ def import_contest_package(
     source_override: str = "",
     stop_on_error: bool = False,
     filename: str = "",
+    prefer_pdf: bool = False,
 ) -> dict:
     """Parse and import all problems in an ICPC / DOMjudge contest bundle ZIP."""
     cat = (category or "OFFICIAL").strip().upper()
@@ -3176,7 +3205,9 @@ def import_contest_package(
 
     for pkg in contest.problems:
         try:
-            res = _import_parsed_package(conn, pkg, category=cat, is_public=is_public)
+            res = _import_parsed_package(
+                conn, pkg, category=cat, is_public=is_public, prefer_pdf=prefer_pdf
+            )
             res["id"] = pkg.problem_key
             res["label"] = pkg.label
             res["rgb"] = pkg.rgb

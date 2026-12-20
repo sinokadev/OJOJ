@@ -179,4 +179,150 @@ document.addEventListener("DOMContentLoaded", () => {
       });
     });
   });
+
+  // 8. PDF.js statement viewer (responsive multi-page canvas renderer with zoom & fallback)
+  const pdfViewer = document.querySelector("[data-pdf-viewer]");
+  if (pdfViewer) {
+    const pdfUrl = pdfViewer.dataset.pdfUrl;
+    const workerCdnUrl = pdfViewer.dataset.pdfWorker;
+    const pagesEl = pdfViewer.querySelector("[data-pdf-pages]");
+    const statusEl = pdfViewer.querySelector("[data-pdf-status]");
+    const fallbackEl = pdfViewer.querySelector("[data-pdf-fallback]");
+    const infoEl = document.querySelector("[data-pdf-info]");
+    const zoomLabelEl = document.querySelector("[data-pdf-zoom-label]");
+    const zoomButtons = document.querySelectorAll("[data-pdf-zoom]");
+    const fitButton = document.querySelector("[data-pdf-fit]");
+
+    const showFallback = (reason) => {
+      if (statusEl) statusEl.classList.add("hidden");
+      if (pagesEl) pagesEl.innerHTML = "";
+      if (fallbackEl) fallbackEl.classList.remove("hidden");
+      if (infoEl) infoEl.textContent = reason || "기본 뷰어";
+    };
+
+    const initPdfViewer = async () => {
+      if (typeof window.pdfjsLib === "undefined" || !pdfUrl) {
+        showFallback("기본 뷰어");
+        return;
+      }
+      let workerBlobUrl = null;
+      try {
+        if (workerCdnUrl) {
+          const wRes = await fetch(workerCdnUrl);
+          if (wRes.ok) {
+            const wCode = await wRes.text();
+            workerBlobUrl = URL.createObjectURL(new Blob([wCode], { type: "application/javascript" }));
+            window.pdfjsLib.GlobalWorkerOptions.workerSrc = workerBlobUrl;
+          }
+        }
+      } catch {
+        // Fall back to main-thread PDF.js rendering if cross-origin worker fetch fails
+      }
+
+      let pdfDoc;
+      try {
+        const loadingTask = window.pdfjsLib.getDocument({
+          url: pdfUrl,
+          disableWorker: !workerBlobUrl,
+          cMapUrl: "https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/cmaps/",
+          cMapPacked: true,
+        });
+        pdfDoc = await loadingTask.promise;
+      } catch {
+        showFallback("기본 뷰어");
+        return;
+      }
+
+      if (infoEl) infoEl.textContent = `총 ${pdfDoc.numPages}페이지`;
+      let zoomFactor = 1.0; // 1.0 = fit container width
+      let renderSeq = 0;
+
+      const updateZoomLabel = () => {
+        if (!zoomLabelEl) return;
+        zoomLabelEl.textContent = Math.abs(zoomFactor - 1.0) < 0.01 ? "맞춤" : `${Math.round(zoomFactor * 100)}%`;
+      };
+
+      const renderAllPages = async () => {
+        const mySeq = ++renderSeq;
+        if (statusEl) {
+          statusEl.textContent = `PDF 렌더링 중... (0 / ${pdfDoc.numPages})`;
+          statusEl.classList.remove("hidden");
+        }
+        const availWidth = Math.max(280, (pdfViewer.clientWidth || 860) - 32);
+        const dpr = Math.min(window.devicePixelRatio || 1, 2.5);
+        const frag = document.createDocumentFragment();
+        const tasks = [];
+
+        for (let pageNum = 1; pageNum <= pdfDoc.numPages; pageNum++) {
+          if (mySeq !== renderSeq) return;
+          const page = await pdfDoc.getPage(pageNum);
+          if (mySeq !== renderSeq) return;
+          const baseVp = page.getViewport({ scale: 1.0 });
+          const fitScale = availWidth / baseVp.width;
+          const cssScale = Math.max(0.4, Math.min(fitScale * zoomFactor, 3.0));
+          const cssVp = page.getViewport({ scale: cssScale });
+          const renderVp = page.getViewport({ scale: cssScale * dpr });
+
+          const wrap = document.createElement("div");
+          wrap.className = "pdf-page-wrap";
+          const canvas = document.createElement("canvas");
+          canvas.className = "pdf-page-canvas";
+          canvas.width = Math.floor(renderVp.width);
+          canvas.height = Math.floor(renderVp.height);
+          canvas.style.width = `${Math.floor(cssVp.width)}px`;
+          canvas.style.height = `${Math.floor(cssVp.height)}px`;
+          wrap.appendChild(canvas);
+          frag.appendChild(wrap);
+          tasks.push({ page, canvas, renderVp, pageNum });
+        }
+
+        if (mySeq !== renderSeq) return;
+        pagesEl.innerHTML = "";
+        pagesEl.appendChild(frag);
+
+        for (const item of tasks) {
+          if (mySeq !== renderSeq) return;
+          const ctx = item.canvas.getContext("2d", { alpha: false });
+          await item.page.render({ canvasContext: ctx, viewport: item.renderVp }).promise;
+          if (statusEl && mySeq === renderSeq) {
+            statusEl.textContent = `PDF 렌더링 중... (${item.pageNum} / ${pdfDoc.numPages})`;
+          }
+        }
+        if (statusEl && mySeq === renderSeq) {
+          statusEl.classList.add("hidden");
+        }
+      };
+
+      zoomButtons.forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const delta = parseFloat(btn.dataset.pdfZoom || "0");
+          zoomFactor = Math.max(0.5, Math.min(2.5, Math.round((zoomFactor + delta) * 100) / 100));
+          updateZoomLabel();
+          renderAllPages();
+        });
+      });
+
+      if (fitButton) {
+        fitButton.addEventListener("click", () => {
+          zoomFactor = 1.0;
+          updateZoomLabel();
+          renderAllPages();
+        });
+      }
+
+      let resizeTimer = null;
+      let lastWidth = pdfViewer.clientWidth;
+      window.addEventListener("resize", () => {
+        if (Math.abs(pdfViewer.clientWidth - lastWidth) < 24) return;
+        lastWidth = pdfViewer.clientWidth;
+        clearTimeout(resizeTimer);
+        resizeTimer = setTimeout(() => renderAllPages(), 200);
+      });
+
+      updateZoomLabel();
+      await renderAllPages();
+    };
+
+    initPdfViewer();
+  }
 });

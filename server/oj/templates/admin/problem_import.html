@@ -31,6 +31,9 @@
     <label class="check">
       <input type="checkbox" name="is_public" value="1" {% if form_data.is_public %}checked{% endif %}> 공개
     </label>
+    <label class="check">
+      <input type="checkbox" name="prefer_pdf" value="1" {% if form_data.prefer_pdf %}checked{% endif %}> PDF 지문 우선 표시
+    </label>
   </div>
   <button class="btn btn-primary" data-loading-text="패키지 업로드 및 분석 중...">패키지 업로드 및 등록</button>
 </form>
@@ -88,6 +91,7 @@
         {% if item.is_special_judge %}<span class="tag tag-spj">스페셜 저지</span>{% endif %}
         {% if item.is_interactive %}<span class="tag tag-spj">인터랙티브</span>{% endif %}
         {% if item.pass_limit and item.pass_limit > 1 %}<span class="tag tag-spj">멀티패스 ({{ item.pass_limit }}패스)</span>{% endif %}
+        {% if item.has_pdf %}<span class="tag">PDF</span>{% endif %}
       </td>
       <td class="muted small">{{ item.source or '-' }}</td>
       <td class="num small">예제 {{ item.sample_count }} · 비공개 {{ item.secret_count }}</td>
