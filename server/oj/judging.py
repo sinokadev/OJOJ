@@ -2,10 +2,97 @@
 
 from __future__ import annotations
 
+import logging
 import sqlite3
+from datetime import datetime, timedelta
 
 from . import config, executables
 from .db import now, transaction
+
+log = logging.getLogger("oj.judging")
+
+
+def _reclaim_stale_judgings_in_tx(conn: sqlite3.Connection) -> int:
+    """Requeue or fail unfinished judgings that received no progress past the timeout.
+
+    Must be called inside an active transaction.
+    """
+    now_dt = datetime.now(config.get_tz())
+    initial_cutoff = (now_dt - timedelta(seconds=config.STALE_JUDGING_INITIAL_SECONDS)).strftime("%Y-%m-%d %H:%M:%S")
+    active_cutoff = (now_dt - timedelta(seconds=config.STALE_JUDGING_TIMEOUT_SECONDS)).strftime("%Y-%m-%d %H:%M:%S")
+
+    stale_rows = conn.execute(
+        """
+        SELECT j.id, j.submission_id, j.judgehost, j.started_at, j.compile_success,
+               (SELECT COUNT(*) FROM judging_runs r WHERE r.judging_id = j.id) AS run_cnt,
+               COALESCE((SELECT MAX(r.created_at) FROM judging_runs r WHERE r.judging_id = j.id), j.started_at) AS last_activity
+        FROM judgings j
+        JOIN submissions s ON s.id = j.submission_id
+        WHERE j.valid = 1 AND j.ended_at IS NULL AND s.result = 'JG'
+        """
+    ).fetchall()
+
+    ts = now()
+    reclaimed = 0
+    for r in stale_rows:
+        is_initial_stall = (r["compile_success"] is None and r["run_cnt"] == 0)
+        cutoff = initial_cutoff if is_initial_stall else active_cutoff
+        if r["last_activity"] > cutoff:
+            continue
+
+        prior_timeouts = conn.execute(
+            "SELECT COUNT(*) FROM judgings WHERE submission_id = ? AND error LIKE 'judging timed out%'",
+            (r["submission_id"],),
+        ).fetchone()[0]
+
+        if prior_timeouts + 1 >= config.MAX_STALE_RETRIES:
+            err = (
+                f"judging timed out {prior_timeouts + 1} times on judgehost '{r['judgehost']}' "
+                f"(last activity: {r['last_activity']})"
+            )
+            conn.execute(
+                "UPDATE judgings SET result = 'IE', ended_at = ?, error = ? WHERE id = ?",
+                (ts, err, r["id"]),
+            )
+            conn.execute(
+                "UPDATE submissions SET result = 'IE', judged_at = ? WHERE id = ? AND result = 'JG'",
+                (ts, r["submission_id"]),
+            )
+            log.warning("marked submission #%s as IE after %d judging timeouts", r["submission_id"], prior_timeouts + 1)
+        else:
+            err = f"judging timed out on judgehost '{r['judgehost']}' (auto-requeued, last activity: {r['last_activity']})"
+            conn.execute(
+                "UPDATE judgings SET valid = 0, ended_at = ?, error = ? WHERE id = ?",
+                (ts, err, r["id"]),
+            )
+            conn.execute(
+                "UPDATE submissions SET result = 'PD' WHERE id = ? AND result = 'JG'",
+                (r["submission_id"],),
+            )
+            log.warning("auto-requeued stale submission #%s (judging #%s)", r["submission_id"], r["id"])
+        reclaimed += 1
+    return reclaimed
+
+
+def reclaim_stale_judgings(conn: sqlite3.Connection) -> int:
+    with transaction(conn):
+        return _reclaim_stale_judgings_in_tx(conn)
+
+
+def abort_judging(conn: sqlite3.Connection, judging_id: int, error: str) -> None:
+    """Invalidate a freshly assigned judging and return its submission to PD."""
+    with transaction(conn):
+        j = conn.execute("SELECT id, submission_id FROM judgings WHERE id = ?", (judging_id,)).fetchone()
+        if j is None:
+            return
+        conn.execute(
+            "UPDATE judgings SET valid = 0, ended_at = ?, error = ? WHERE id = ? AND ended_at IS NULL",
+            (now(), error[:2000], j["id"]),
+        )
+        conn.execute(
+            "UPDATE submissions SET result = 'PD' WHERE id = ? AND result = 'JG'",
+            (j["submission_id"],),
+        )
 
 
 def assign_next(conn: sqlite3.Connection, hostname: str) -> dict | None:
@@ -16,6 +103,7 @@ def assign_next(conn: sqlite3.Connection, hostname: str) -> dict | None:
             " ON CONFLICT(hostname) DO UPDATE SET polltime = excluded.polltime",
             (hostname, now()),
         )
+        _reclaim_stale_judgings_in_tx(conn)
         active = conn.execute("SELECT active FROM judgehosts WHERE hostname = ?", (hostname,)).fetchone()
         if not active["active"]:
             return None

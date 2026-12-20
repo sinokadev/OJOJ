@@ -533,3 +533,11 @@ def rejudge_errors(request: Request, conn: sqlite3.Connection = Depends(get_db))
     n = judging.rejudge_submissions(conn, "result = 'IE'", ())
     flash(request, f"채점 오류 제출 {n}개를 재채점합니다.", "success")
     return RedirectResponse("/admin", status_code=303)
+
+
+@router.post("/requeue-judging")
+def requeue_judging(request: Request, conn: sqlite3.Connection = Depends(get_db)):
+    require_admin(request, conn)
+    n = judging.rejudge_submissions(conn, "result = 'JG'", ())
+    flash(request, f"채점 중(JG) 상태 제출 {n}개를 대기열(PD)로 되돌렸습니다.", "success")
+    return RedirectResponse("/admin", status_code=303)

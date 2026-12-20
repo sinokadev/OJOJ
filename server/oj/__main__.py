@@ -59,7 +59,13 @@ def main(argv=None) -> int:
         config.ensure_restapi_secret(f"http://{api_host}:{port}/api/v4")
         import uvicorn
 
-        uvicorn.run("oj.main:app", host=host, port=port, reload=getattr(args, "reload", False))
+        uvicorn.run(
+            "oj.main:app",
+            host=host,
+            port=port,
+            reload=getattr(args, "reload", False),
+            timeout_keep_alive=65,
+        )
         return 0
 
     if cmd == "create-admin":

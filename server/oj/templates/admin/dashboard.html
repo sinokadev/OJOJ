@@ -13,7 +13,12 @@
 
 <div class="cards">
   <div class="card"><div class="card-num">{{ queue.pending or 0 }}</div><div>채점 대기</div></div>
-  <div class="card"><div class="card-num">{{ queue.judging or 0 }}</div><div>채점 중</div></div>
+  <div class="card">
+    <div class="card-num">{{ queue.judging or 0 }}</div><div>채점 중</div>
+    {% if queue.judging %}
+    <form method="post" action="/admin/requeue-judging"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button class="btn small">대기열 복구</button></form>
+    {% endif %}
+  </div>
   <div class="card">
     <div class="card-num">{{ queue.errors or 0 }}</div><div>채점 오류</div>
     {% if queue.errors %}

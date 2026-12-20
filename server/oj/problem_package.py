@@ -403,7 +403,11 @@ def _parse_output_validators(
     if not has_build and not has_run:
         if cpp_sources:
             quoted_srcs = " ".join(f'"{s}"' for s in sorted(cpp_sources))
-            auto_build = f"#!/bin/sh\nset -e\nexec g++ -O2 -std=gnu++17 -Wall -pipe -o run {quoted_srcs}\n"
+            auto_build = (
+                "#!/bin/sh\nset -e\ncd \"$(dirname \"$0\")\"\n"
+                f"if g++ -O2 -std=gnu++17 -Wall -pipe -static -o run {quoted_srcs} 2>/dev/null; then exit 0; fi\n"
+                f"exec g++ -O2 -std=gnu++17 -Wall -pipe -o run {quoted_srcs}\n"
+            )
             bundle.append({
                 "filename": "build",
                 "content_b64": base64.b64encode(auto_build.encode("utf-8")).decode("ascii"),

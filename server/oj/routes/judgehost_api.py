@@ -11,7 +11,7 @@ import secrets
 import sqlite3
 
 from fastapi import APIRouter, Depends, HTTPException, Request, UploadFile
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
 
 from .. import config, executables, judging, problem_package, testcases
@@ -200,62 +200,71 @@ async def fetch_work(request: Request, conn: sqlite3.Connection = Depends(get_db
     if job is None:
         return []
 
-    lang = config.LANGUAGES[job["langid"]]
-    compile_cfg = json.dumps({
-        "script_timelimit": JUDGEHOST_CONFIG["script_timelimit"],
-        "script_memory_limit": JUDGEHOST_CONFIG["script_memory_limit"],
-        "script_filesize_limit": JUDGEHOST_CONFIG["script_filesize_limit"],
-        "language_extensions": lang["extensions"],
-        "filter_compiler_files": True,
-        "hash": executables.get_immutable_hash(job["compile_script"]),
-    })
-    run_cfg = json.dumps({
-        "time_limit": job["maxruntime"],
-        "memory_limit": job["memlimit"],
-        "output_limit": job["outputlimit"],
-        "process_limit": JUDGEHOST_CONFIG["process_limit"],
-        "overshoot": 0,
-        "entry_point": None,
-        "pass_limit": None,
-        "hash": executables.get_immutable_hash(job["run"]),
-    })
-    compare_cfg = json.dumps({
-        "script_timelimit": JUDGEHOST_CONFIG["script_timelimit"],
-        "script_memory_limit": JUDGEHOST_CONFIG["script_memory_limit"],
-        "script_filesize_limit": JUDGEHOST_CONFIG["script_filesize_limit"],
-        "memory_limit": JUDGEHOST_CONFIG["script_memory_limit"],
-        "output_limit": JUDGEHOST_CONFIG["output_storage_limit"],
-        "compare_args": "",
-        "combined_run_compare": False,
-        "hash": executables.get_immutable_hash(job["compare"], conn=conn),
-    })
+    try:
+        lang = config.LANGUAGES[job["langid"]]
+        compile_hash = executables.get_immutable_hash(job["compile_script"])
+        run_hash = executables.get_immutable_hash(job["run"])
+        compare_hash = executables.get_immutable_hash(job["compare"], conn=conn)
+        if not compare_hash:
+            raise RuntimeError(f"compare executable '{job['compare']}' not found")
+        compile_cfg = json.dumps({
+            "script_timelimit": JUDGEHOST_CONFIG["script_timelimit"],
+            "script_memory_limit": JUDGEHOST_CONFIG["script_memory_limit"],
+            "script_filesize_limit": JUDGEHOST_CONFIG["script_filesize_limit"],
+            "language_extensions": lang["extensions"],
+            "filter_compiler_files": True,
+            "hash": compile_hash,
+        })
+        run_cfg = json.dumps({
+            "time_limit": job["maxruntime"],
+            "memory_limit": job["memlimit"],
+            "output_limit": job["outputlimit"],
+            "process_limit": JUDGEHOST_CONFIG["process_limit"],
+            "overshoot": 0,
+            "entry_point": None,
+            "pass_limit": None,
+            "hash": run_hash,
+        })
+        compare_cfg = json.dumps({
+            "script_timelimit": JUDGEHOST_CONFIG["script_timelimit"],
+            "script_memory_limit": JUDGEHOST_CONFIG["script_memory_limit"],
+            "script_filesize_limit": JUDGEHOST_CONFIG["script_filesize_limit"],
+            "memory_limit": JUDGEHOST_CONFIG["script_memory_limit"],
+            "output_limit": JUDGEHOST_CONFIG["output_storage_limit"],
+            "compare_args": "",
+            "combined_run_compare": False,
+            "hash": compare_hash,
+        })
 
-    tasks = []
-    with transaction(conn):
-        for tc in job["testcases"].values():
-            cur = conn.execute(
-                "INSERT INTO judgetasks (judging_id, testcase_id) VALUES (?, ?)",
-                (job["judgingid"], tc["testcaseid"]),
-            )
-            jtid = cur.lastrowid
-            tasks.append({
-                "judgetaskid": jtid,
-                "type": "judging_run",
-                "priority": 0,
-                "jobid": str(job["judgingid"]),
-                "uuid": f"ojoj-j{job['judgingid']}",
-                "submitid": str(job["submitid"]),
-                "contestid": str(job["cid"]),
-                "compile_script_id": job["compile_script"],
-                "run_script_id": job["run"],
-                "compare_script_id": job["compare"],
-                "compile_config": compile_cfg,
-                "run_config": run_cfg,
-                "compare_config": compare_cfg,
-                "testcase_id": str(tc["testcaseid"]),
-                "testcase_hash": f"{tc['md5sum_input']}_{tc['md5sum_output']}",
-            })
-    return tasks
+        tasks = []
+        with transaction(conn):
+            for tc in job["testcases"].values():
+                cur = conn.execute(
+                    "INSERT INTO judgetasks (judging_id, testcase_id) VALUES (?, ?)",
+                    (job["judgingid"], tc["testcaseid"]),
+                )
+                jtid = cur.lastrowid
+                tasks.append({
+                    "judgetaskid": jtid,
+                    "type": "judging_run",
+                    "priority": 0,
+                    "jobid": str(job["judgingid"]),
+                    "uuid": f"ojoj-j{job['judgingid']}",
+                    "submitid": str(job["submitid"]),
+                    "contestid": str(job["cid"]),
+                    "compile_script_id": job["compile_script"],
+                    "run_script_id": job["run"],
+                    "compare_script_id": job["compare"],
+                    "compile_config": compile_cfg,
+                    "run_config": run_cfg,
+                    "compare_config": compare_cfg,
+                    "testcase_id": str(tc["testcaseid"]),
+                    "testcase_hash": f"{tc['md5sum_input']}_{tc['md5sum_output']}",
+                })
+        return tasks
+    except Exception as e:
+        judging.abort_judging(conn, job["judgingid"], f"fetch-work failed: {e}")
+        raise
 
 
 @router.get("/judgehosts/get_version_commands/{version_id}")
@@ -286,12 +295,10 @@ def get_files_testcase(testcaseid: int, conn: sqlite3.Connection = Depends(get_d
     tc = conn.execute("SELECT * FROM testcases WHERE id = ?", (testcaseid,)).fetchone()
     if tc is None:
         raise HTTPException(404, "testcase not found")
-    inp = testcases.read(tc["problem_id"], tc["id"], "input")
-    out = testcases.read(tc["problem_id"], tc["id"], "output")
-    return [
-        {"filename": "input", "content": base64.b64encode(inp).decode("ascii")},
-        {"filename": "output", "content": base64.b64encode(out).decode("ascii")},
-    ]
+    inp_b64 = base64.b64encode(testcases.read(tc["problem_id"], tc["id"], "input"))
+    out_b64 = base64.b64encode(testcases.read(tc["problem_id"], tc["id"], "output"))
+    payload = b'[{"filename":"input","content":"' + inp_b64 + b'"},{"filename":"output","content":"' + out_b64 + b'"}]'
+    return Response(content=payload, media_type="application/json")
 
 
 @router.get("/judgehosts/get_files/{kind}/{execid}")
@@ -404,8 +411,8 @@ async def internal_error(request: Request, conn: sqlite3.Connection = Depends(ge
     judgingid = form.get("judgingid")
     judgetaskid = form.get("judgetaskid")
     disabled_raw = form.get("disabled", "")
-    hostname = None
-    if disabled_raw:
+    hostname = (form.get("hostname") or "").strip() or None
+    if not hostname and disabled_raw:
         try:
             disabled = json.loads(disabled_raw)
             if isinstance(disabled, dict):

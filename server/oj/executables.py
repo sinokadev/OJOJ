@@ -72,6 +72,10 @@ sys.exit(43)
 
 CPP17_VALIDATOR_BUILD = """#!/bin/sh
 set -e
+cd "$(dirname "$0")"
+if g++ -O2 -std=gnu++17 -Wall -pipe -static -o run validator.cpp 2>/dev/null; then
+    exit 0
+fi
 exec g++ -O2 -std=gnu++17 -Wall -pipe -o run validator.cpp
 """
 
@@ -101,8 +105,18 @@ def _normalize_script(code: str, default_shebang: str) -> bytes:
     return text.encode("utf-8")
 
 
+def normalize_validator_lang(lang: str | None) -> str:
+    raw = (lang or "python3").strip().lower()
+    if raw in ("cpp", "cpp17", "cpp20", "c++", "c++17", "c++20", "cc", "cxx"):
+        return "cpp17"
+    if raw in ("sh", "bash", "shell"):
+        return "sh"
+    return "python3"
+
+
 def _build_validator_files(lang: str, code: str) -> list[ExecutableFile]:
-    if lang == "cpp17":
+    norm_lang = normalize_validator_lang(lang)
+    if norm_lang == "cpp17":
         src = code.replace("\r\n", "\n").replace("\r", "\n")
         if not src.endswith("\n"):
             src += "\n"
@@ -110,7 +124,7 @@ def _build_validator_files(lang: str, code: str) -> list[ExecutableFile]:
             ("build", CPP17_VALIDATOR_BUILD.encode("utf-8"), True),
             ("validator.cpp", src.encode("utf-8"), False),
         ]
-    if lang == "sh":
+    if norm_lang == "sh":
         return [("run", _normalize_script(code, "#!/bin/sh"), True)]
     return [("run", _normalize_script(code, "#!/usr/bin/env python3"), True)]
 
@@ -118,7 +132,7 @@ def _build_validator_files(lang: str, code: str) -> list[ExecutableFile]:
 def _build_zip(files: list[ExecutableFile]) -> tuple[bytes, str]:
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-        for name, content, is_exec in files:
+        for name, content, is_exec in sorted(files, key=lambda item: item[0]):
             info = zipfile.ZipInfo(name, date_time=(2026, 1, 1, 0, 0, 0))
             info.create_system = 3  # Unix
             mode = 0o100755 if is_exec else 0o100644
@@ -211,12 +225,17 @@ def get_md5(exec_id: str, conn: sqlite3.Connection | None = None) -> str | None:
 
 
 def get_immutable_hash(exec_id: str, conn: sqlite3.Connection | None = None) -> str | None:
-    """Compute DOMjudge 8.3+/9.0 ImmutableExecutable hash across all executable files."""
+    """Compute DOMjudge 8.3+/9.0 ImmutableExecutable hash across all executable files.
+
+    Matches DOMjudge judgedaemon.main.php exactly:
+    files sorted by filename (strcmp), concatenated as md5(content) . filename . (is_executable ? '1' : '').
+    Note: PHP stringifies boolean false as empty string '', NOT '0'.
+    """
     files = get_files(exec_id, conn=conn)
     if files is None:
         return None
     parts = [
-        f"{hashlib.md5(content).hexdigest()}{name}{'1' if is_exec else '0'}"
-        for name, content, is_exec in files
+        f"{hashlib.md5(content).hexdigest()}{name}{'1' if is_exec else ''}"
+        for name, content, is_exec in sorted(files, key=lambda item: item[0])
     ]
     return hashlib.md5("".join(parts).encode("utf-8")).hexdigest()
