@@ -50,7 +50,7 @@ def _get_problem(conn: sqlite3.Connection, problem_id: int) -> sqlite3.Row:
 def dashboard(request: Request, conn: sqlite3.Connection = Depends(get_db)):
     require_admin(request, conn)
     problems = conn.execute(
-        "SELECT p.id, p.title, p.source, p.is_public, p.category, p.is_special_judge,"
+        "SELECT p.id, p.title, p.source, p.is_public, p.is_preparing, p.category, p.is_special_judge,"
         " p.time_limit_ms, p.memory_limit_mb,"
         " (SELECT COUNT(*) FROM testcases t WHERE t.problem_id = p.id) AS tc_count,"
         " (SELECT COUNT(*) FROM testcases t WHERE t.problem_id = p.id AND t.is_sample = 1) AS sample_count"
@@ -109,7 +109,12 @@ def _extract_validator_from_zip(raw: bytes, fallback_lang: str) -> tuple[str | N
         return None, fallback_lang, "", "ZIP 안에서 validator 파일(run, .py, .cpp, .sh)을 찾지 못했습니다."
     candidates.sort(key=lambda x: (x[0], x[1]))
     _, name, info = candidates[0]
-    data = zf.read(info)
+    try:
+        data = problem_package.read_zip_member_bounded(zf, info, max_file_bytes=config.MAX_VALIDATOR_BYTES)
+    except ValueError:
+        return None, fallback_lang, "", f"validator 파일 크기는 최대 {config.MAX_VALIDATOR_BYTES // 1024}KB 입니다."
+    except (zipfile.BadZipFile, RuntimeError):
+        return None, fallback_lang, "", "손상되었거나 암호화된 ZIP 파일입니다."
     if b"\x00" in data:
         return None, fallback_lang, "", "텍스트 형태의 validator 소스/스크립트만 업로드할 수 있습니다."
     code = data.decode("utf-8", "replace").replace("\r\n", "\n").replace("\r", "\n")
@@ -123,6 +128,7 @@ async def _problem_form_values(form, existing: sqlite3.Row | None = None) -> tup
     values["source"] = values["source"].strip()
     values["author"] = _normalize_authors(values["author"])
     values["is_public"] = 1 if form.get("is_public") else 0
+    values["is_preparing"] = 1 if form.get("is_preparing") else 0
     category = (form.get("category") or "OFFICIAL").strip().upper()
     values["category"] = category if category in config.PROBLEM_CATEGORIES else "OFFICIAL"
     values["is_special_judge"] = 1 if str(form.get("is_special_judge") or "0") in ("1", "true", "on") else 0
@@ -228,7 +234,15 @@ def import_problem_form(request: Request, conn: sqlite3.Connection = Depends(get
         "admin/problem_import.html",
         next_id=next_problem_id(conn),
         usernames=_all_usernames(conn),
-        form_data={"id": "", "source": "", "author": "", "category": "OFFICIAL", "is_public": True, "prefer_pdf": True},
+        form_data={
+            "id": "",
+            "source": "",
+            "author": "",
+            "category": "OFFICIAL",
+            "is_public": True,
+            "is_preparing": False,
+            "prefer_pdf": True,
+        },
         contest_result=None,
     )
 
@@ -243,6 +257,7 @@ async def import_problem_package(request: Request, conn: sqlite3.Connection = De
     author_override = _normalize_authors(str(form.get("author") or ""))
     category = str(form.get("category") or "OFFICIAL").strip().upper()
     is_public = bool(form.get("is_public"))
+    is_preparing = bool(form.get("is_preparing"))
     prefer_pdf = bool(form.get("prefer_pdf"))
     form_data = {
         "id": pid_raw,
@@ -250,6 +265,7 @@ async def import_problem_package(request: Request, conn: sqlite3.Connection = De
         "author": author_override,
         "category": category,
         "is_public": is_public,
+        "is_preparing": is_preparing,
         "prefer_pdf": prefer_pdf,
     }
 
@@ -291,6 +307,7 @@ async def import_problem_package(request: Request, conn: sqlite3.Connection = De
                 raw_zip,
                 category=category,
                 is_public=is_public,
+                is_preparing=is_preparing,
                 source_override=source_override,
                 author_override=author_override,
                 stop_on_error=False,
@@ -378,6 +395,7 @@ async def import_problem_package(request: Request, conn: sqlite3.Connection = De
             raw_zip,
             category=category,
             is_public=is_public,
+            is_preparing=is_preparing,
             problem_id=pid_override,
             source_override=source_override,
             author_override=author_override,
@@ -436,7 +454,7 @@ def new_problem_form(request: Request, conn: sqlite3.Connection = Depends(get_db
     require_admin(request, conn)
     p = {
         "id": "", "title": "", "source": "", "author": "", "description": "", "input_spec": "", "output_spec": "",
-        "hint": "", "time_limit_ms": 1000, "memory_limit_mb": 256, "is_public": 1,
+        "hint": "", "time_limit_ms": 1000, "memory_limit_mb": 256, "is_public": 1, "is_preparing": 0,
         "category": "OFFICIAL", "is_special_judge": 0, "is_interactive": 0, "pass_limit": 1,
         "validator_lang": "python3", "validator_code": "", "validator_filename": "",
         "statement_pdf": "", "prefer_pdf": 0,
@@ -461,12 +479,12 @@ async def create_problem(request: Request, conn: sqlite3.Connection = Depends(ge
             ts = now()
             conn.execute(
                 "INSERT INTO problems (id, title, source, author, description, input_spec, output_spec, hint,"
-                " time_limit_ms, memory_limit_mb, is_public, category, is_special_judge, is_interactive, pass_limit,"
+                " time_limit_ms, memory_limit_mb, is_public, is_preparing, category, is_special_judge, is_interactive, pass_limit,"
                 " validator_lang, validator_code, validator_filename, statement_pdf, prefer_pdf, created_at, updated_at)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (pid, values["title"], values["source"], values["author"], values["description"], values["input_spec"],
                  values["output_spec"], values["hint"], values["time_limit_ms"], values["memory_limit_mb"],
-                 values["is_public"], values["category"], values["is_special_judge"], values["is_interactive"],
+                 values["is_public"], values["is_preparing"], values["category"], values["is_special_judge"], values["is_interactive"],
                  values["pass_limit"], values["validator_lang"], values["validator_code"],
                  values["validator_filename"], values["statement_pdf"], values["prefer_pdf"], ts, ts),
             )
@@ -512,11 +530,11 @@ async def edit_problem(request: Request, problem_id: int, conn: sqlite3.Connecti
         values["prefer_pdf"] = 0
     conn.execute(
         "UPDATE problems SET title=?, source=?, author=?, description=?, input_spec=?, output_spec=?, hint=?,"
-        " time_limit_ms=?, memory_limit_mb=?, is_public=?, category=?, is_special_judge=?, is_interactive=?, pass_limit=?,"
+        " time_limit_ms=?, memory_limit_mb=?, is_public=?, is_preparing=?, category=?, is_special_judge=?, is_interactive=?, pass_limit=?,"
         " validator_lang=?, validator_code=?, validator_filename=?, validator_files_json=?,"
         " statement_pdf=?, prefer_pdf=?, updated_at=? WHERE id=?",
         (values["title"], values["source"], values["author"], values["description"], values["input_spec"], values["output_spec"],
-         values["hint"], values["time_limit_ms"], values["memory_limit_mb"], values["is_public"],
+         values["hint"], values["time_limit_ms"], values["memory_limit_mb"], values["is_public"], values["is_preparing"],
          values["category"], values["is_special_judge"], values["is_interactive"], values["pass_limit"],
          values["validator_lang"], values["validator_code"], values["validator_filename"],
          values["validator_files_json"], values["statement_pdf"], values["prefer_pdf"], now(), problem_id),
@@ -610,7 +628,10 @@ async def upload_testcase_zip(request: Request, problem_id: int, archive: Upload
                               conn: sqlite3.Connection = Depends(get_db)):
     require_admin(request, conn)
     _get_problem(conn, problem_id)
-    data = await archive.read(config.MAX_ZIP_UPLOAD_BYTES + 1)
+    try:
+        data = await archive.read(config.MAX_ZIP_UPLOAD_BYTES + 1)
+    finally:
+        await archive.close()
     if len(data) > config.MAX_ZIP_UPLOAD_BYTES:
         flash(request, f"ZIP 파일은 최대 {config.MAX_ZIP_UPLOAD_BYTES // (1024 * 1024)}MB 까지 업로드할 수 있습니다.", "error")
         return RedirectResponse(f"/admin/problems/{problem_id}/testcases", status_code=303)
@@ -620,8 +641,9 @@ async def upload_testcase_zip(request: Request, problem_id: int, archive: Upload
         flash(request, "올바른 ZIP 파일이 아닙니다.", "error")
         return RedirectResponse(f"/admin/problems/{problem_id}/testcases", status_code=303)
 
-    inputs, outputs = {}, {}
-    total_uncompressed = 0
+    inputs: dict[str, bytes] = {}
+    outputs: dict[str, bytes] = {}
+    counters = {"uncompressed": 0}
     file_count = 0
     for info in zf.infolist():
         if info.is_dir():
@@ -629,13 +651,6 @@ async def upload_testcase_zip(request: Request, problem_id: int, archive: Upload
         file_count += 1
         if file_count > config.MAX_ZIP_FILES:
             flash(request, f"ZIP 내 파일은 최대 {config.MAX_ZIP_FILES}개까지 허용됩니다.", "error")
-            return RedirectResponse(f"/admin/problems/{problem_id}/testcases", status_code=303)
-        if info.file_size > config.MAX_TESTCASE_FILE_BYTES:
-            flash(request, f"개별 테스트케이스 파일은 최대 {config.MAX_TESTCASE_FILE_BYTES // (1024 * 1024)}MB 까지 허용됩니다.", "error")
-            return RedirectResponse(f"/admin/problems/{problem_id}/testcases", status_code=303)
-        total_uncompressed += info.file_size
-        if total_uncompressed > config.MAX_ZIP_UNCOMPRESSED_BYTES:
-            flash(request, f"압축 해제 총 크기가 {config.MAX_ZIP_UNCOMPRESSED_BYTES // (1024 * 1024)}MB 를 초과합니다.", "error")
             return RedirectResponse(f"/admin/problems/{problem_id}/testcases", status_code=303)
         raw_name = info.filename.replace("\\", "/")
         if "\x00" in raw_name or ".." in raw_name.split("/"):
@@ -645,10 +660,37 @@ async def upload_testcase_zip(request: Request, problem_id: int, archive: Upload
             continue
         stem, ext = name.rsplit(".", 1)
         ext = ext.lower()
+        if ext not in ("in", "out", "ans"):
+            continue
+        try:
+            content = problem_package.read_zip_member_bounded(
+                zf,
+                info,
+                max_file_bytes=config.MAX_TESTCASE_FILE_BYTES,
+                max_total_bytes=config.MAX_ZIP_UNCOMPRESSED_BYTES,
+                counters=counters,
+            )
+        except (zipfile.BadZipFile, RuntimeError):
+            flash(request, "손상되었거나 암호화된 ZIP 파일입니다.", "error")
+            return RedirectResponse(f"/admin/problems/{problem_id}/testcases", status_code=303)
+        except ValueError as e:
+            if str(e) == "file_limit":
+                flash(
+                    request,
+                    f"개별 테스트케이스 파일은 최대 {config.MAX_TESTCASE_FILE_BYTES // (1024 * 1024)}MB 까지 허용됩니다.",
+                    "error",
+                )
+            else:
+                flash(
+                    request,
+                    f"압축 해제 총 크기가 {config.MAX_ZIP_UNCOMPRESSED_BYTES // (1024 * 1024)}MB 를 초과합니다.",
+                    "error",
+                )
+            return RedirectResponse(f"/admin/problems/{problem_id}/testcases", status_code=303)
         if ext == "in":
-            inputs[stem] = info
+            inputs[stem] = content
         elif ext in ("out", "ans"):
-            outputs[stem] = info
+            outputs[stem] = content
     pairs = sorted((s for s in inputs if s in outputs), key=_natural_key)
     if not pairs:
         flash(request, "ZIP 안에서 이름이 같은 .in / .out(.ans) 파일 쌍을 찾지 못했습니다.", "error")
@@ -661,7 +703,7 @@ async def upload_testcase_zip(request: Request, problem_id: int, archive: Upload
             for t in old:
                 testcases.delete_testcase(conn, t)
         for i, stem in enumerate(pairs):
-            testcases.add_testcase(conn, problem_id, zf.read(inputs[stem]), zf.read(outputs[stem]),
+            testcases.add_testcase(conn, problem_id, inputs[stem], outputs[stem],
                                    is_sample=i < sample_count)
     flash(request, f"테스트케이스 {len(pairs)}개를 추가했습니다." + (f" (기존 {len(old)}개 삭제)" if replace else ""),
           "success")

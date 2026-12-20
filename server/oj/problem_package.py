@@ -7,6 +7,7 @@ import html
 import io
 import json
 import re
+import shlex
 import shutil
 import sqlite3
 import subprocess
@@ -1330,7 +1331,11 @@ def _clean_latex_inline(
         return f"OJTEXLINK{idx}X"
 
     def _restore_math_in(fragment: str) -> str:
-        return re.sub(r"OJTEXMATH(\d+)X", lambda m: math_stash[int(m.group(1))], fragment)
+        return re.sub(
+            r"OJTEXMATH(\d+)X",
+            lambda m: math_stash[int(m.group(1))] if int(m.group(1)) < len(math_stash) else m.group(0),
+            fragment,
+        )
 
     # 1. Replace \illustration[opts]{width}{file}{caption} with balanced-brace parsing
     def _replace_illustrations(src: str) -> str:
@@ -1693,10 +1698,26 @@ def _clean_latex_inline(
         cleaned = "\n".join(joined_lines).strip()
 
     # 11. Restore stashed code spans, links, figure blocks, and math
-    cleaned = re.sub(r"OJTEXCODE(\d+)X", lambda m: code_stash[int(m.group(1))], cleaned)
-    cleaned = re.sub(r"OJTEXLINK(\d+)X", lambda m: link_stash[int(m.group(1))], cleaned)
-    cleaned = re.sub(r"OJTEXBLK(\d+)X", lambda m: block_stash[int(m.group(1))], cleaned)
-    cleaned = re.sub(r"OJTEXMATH(\d+)X", lambda m: math_stash[int(m.group(1))], cleaned)
+    cleaned = re.sub(
+        r"OJTEXCODE(\d+)X",
+        lambda m: code_stash[int(m.group(1))] if int(m.group(1)) < len(code_stash) else m.group(0),
+        cleaned,
+    )
+    cleaned = re.sub(
+        r"OJTEXLINK(\d+)X",
+        lambda m: link_stash[int(m.group(1))] if int(m.group(1)) < len(link_stash) else m.group(0),
+        cleaned,
+    )
+    cleaned = re.sub(
+        r"OJTEXBLK(\d+)X",
+        lambda m: block_stash[int(m.group(1))] if int(m.group(1)) < len(block_stash) else m.group(0),
+        cleaned,
+    )
+    cleaned = re.sub(
+        r"OJTEXMATH(\d+)X",
+        lambda m: math_stash[int(m.group(1))] if int(m.group(1)) < len(math_stash) else m.group(0),
+        cleaned,
+    )
     cleaned = re.sub(r"\n{3,}", "\n\n", cleaned)
     return cleaned.strip()
 
@@ -2196,12 +2217,19 @@ def _parse_output_validators(
         val_entries = {p[len(sub) :]: c for p, c in val_entries.items()}
 
     # Ignore documentation/build-artifact clutter if actual source/script files exist
+    _SAFE_VAL_SEG_RE = re.compile(r"^[A-Za-z0-9._+-]+$")
     cleaned: dict[str, bytes] = {}
     total_size = 0
     for rel, content in sorted(val_entries.items()):
         name = rel.rsplit("/", 1)[-1]
         if name.lower().startswith("readme") or name in (".gitignore", "testdata.yaml") or name.endswith((".o", ".pyc")):
             continue
+        segs = rel.split("/")
+        if any(not s or s in (".", "..") or not _SAFE_VAL_SEG_RE.match(s) for s in segs):
+            raise PackageImportError(
+                "스페셜 저지 파싱",
+                f"허용되지 않는 validator 파일명이 포함되어 있습니다: {rel}",
+            )
         if b"\x00" in content:
             raise PackageImportError(
                 "스페셜 저지 파싱",
@@ -2244,13 +2272,13 @@ def _parse_output_validators(
 
     if not has_build and not has_run:
         if cpp_sources:
-            quoted_srcs = " ".join(f'"{s}"' for s in sorted(cpp_sources))
+            quoted_srcs = " ".join(shlex.quote(s) for s in sorted(cpp_sources))
             auto_build = (
                 "#!/bin/sh\nset -e\ncd \"$(dirname \"$0\")\"\n"
-                f"if g++ -O2 -std=gnu++20 -Wall -pipe -static -o run {quoted_srcs} 2>/dev/null; then exit 0; fi\n"
-                f"if g++ -O2 -std=gnu++20 -Wall -pipe -o run {quoted_srcs} 2>/dev/null; then exit 0; fi\n"
-                f"if g++ -O2 -std=gnu++17 -Wall -pipe -static -o run {quoted_srcs} 2>/dev/null; then exit 0; fi\n"
-                f"exec g++ -O2 -std=gnu++17 -Wall -pipe -o run {quoted_srcs}\n"
+                f"if g++ -O2 -std=gnu++20 -Wall -pipe -static -o run -- {quoted_srcs} 2>/dev/null; then exit 0; fi\n"
+                f"if g++ -O2 -std=gnu++20 -Wall -pipe -o run -- {quoted_srcs} 2>/dev/null; then exit 0; fi\n"
+                f"if g++ -O2 -std=gnu++17 -Wall -pipe -static -o run -- {quoted_srcs} 2>/dev/null; then exit 0; fi\n"
+                f"exec g++ -O2 -std=gnu++17 -Wall -pipe -o run -- {quoted_srcs}\n"
             )
             bundle.append({
                 "filename": "build",
@@ -2258,14 +2286,16 @@ def _parse_output_validators(
                 "is_executable": True,
             })
         elif len(py_sources) == 1:
-            auto_run = f"#!/bin/sh\nexec python3 \"$(dirname \"$0\")/{py_sources[0]}\" \"$@\"\n"
+            q_py = shlex.quote(py_sources[0])
+            auto_run = f"#!/bin/sh\ncd \"$(dirname \"$0\")\"\nexec python3 -- {q_py} \"$@\"\n"
             bundle.append({
                 "filename": "run",
                 "content_b64": base64.b64encode(auto_run.encode("utf-8")).decode("ascii"),
                 "is_executable": True,
             })
         elif len(sh_sources) == 1:
-            auto_run = f"#!/bin/sh\nexec sh \"$(dirname \"$0\")/{sh_sources[0]}\" \"$@\"\n"
+            q_sh = shlex.quote(sh_sources[0])
+            auto_run = f"#!/bin/sh\ncd \"$(dirname \"$0\")\"\nexec sh -- {q_sh} \"$@\"\n"
             bundle.append({
                 "filename": "run",
                 "content_b64": base64.b64encode(auto_run.encode("utf-8")).decode("ascii"),
@@ -2316,6 +2346,45 @@ def _normalize_zip_path(raw_filename: str) -> list[str] | None:
     return parts
 
 
+_ZIP_READ_CHUNK = 64 * 1024
+
+
+def read_zip_member_bounded(
+    zf: zipfile.ZipFile,
+    info: zipfile.ZipInfo,
+    *,
+    max_file_bytes: int,
+    max_total_bytes: int | None = None,
+    counters: dict[str, int] | None = None,
+) -> bytes:
+    """Decompress a ZIP entry in bounded chunks, enforcing actual decompressed byte limits (prevents ZIP bombs)."""
+    if info.file_size > max_file_bytes:
+        raise ValueError("file_limit")
+    if max_total_bytes is not None and counters is not None:
+        if counters["uncompressed"] + info.file_size > max_total_bytes:
+            raise ValueError("total_limit")
+
+    chunks: list[bytes] = []
+    file_read = 0
+    with zf.open(info, "r") as fp:
+        while True:
+            rem = max_file_bytes - file_read + 1
+            if max_total_bytes is not None and counters is not None:
+                rem = min(rem, max_total_bytes - counters["uncompressed"] + 1)
+            chunk = fp.read(min(_ZIP_READ_CHUNK, max(1, rem)))
+            if not chunk:
+                break
+            file_read += len(chunk)
+            if file_read > max_file_bytes:
+                raise ValueError("file_limit")
+            if max_total_bytes is not None and counters is not None:
+                counters["uncompressed"] += len(chunk)
+                if counters["uncompressed"] > max_total_bytes:
+                    raise ValueError("total_limit")
+            chunks.append(chunk)
+    return b"".join(chunks)
+
+
 def _read_zip_files(
     raw_zip: bytes,
     *,
@@ -2352,18 +2421,29 @@ def _read_zip_files(
             raise PackageImportError("패키지 검증", f"ZIP 내 파일 수는 최대 {max_files}개까지 허용됩니다.")
         is_nested_zip = parts[-1].lower().endswith(".zip")
         effective_file_limit = max_upload_bytes if (is_nested_zip and max_single_file_bytes is not None) else per_file_limit
-        if info.file_size > effective_file_limit:
+        try:
+            raw_files["/".join(parts)] = read_zip_member_bounded(
+                zf,
+                info,
+                max_file_bytes=effective_file_limit,
+                max_total_bytes=max_uncompressed_bytes,
+                counters=counters,
+            )
+        except (zipfile.BadZipFile, RuntimeError):
             raise PackageImportError(
                 "패키지 검증",
-                f"개별 파일({info.filename}) 크기가 제한({effective_file_limit // (1024 * 1024)}MB)을 초과합니다.",
-            )
-        counters["uncompressed"] += info.file_size
-        if counters["uncompressed"] > max_uncompressed_bytes:
+                f"손상되었거나 암호화된 ZIP 항목이 포함되어 있습니다: {info.filename}",
+            ) from None
+        except ValueError as e:
+            if str(e) == "file_limit":
+                raise PackageImportError(
+                    "패키지 검증",
+                    f"개별 파일({info.filename}) 크기가 제한({effective_file_limit // (1024 * 1024)}MB)을 초과합니다.",
+                ) from None
             raise PackageImportError(
                 "패키지 검증",
                 f"압축 해제 총 크기가 제한({max_uncompressed_bytes // (1024 * 1024)}MB)을 초과합니다.",
-            )
-        raw_files["/".join(parts)] = zf.read(info)
+            ) from None
 
     if not raw_files:
         raise PackageImportError("패키지 검증", "ZIP 파일 안에 유효한 파일이 없습니다.")
@@ -2538,8 +2618,13 @@ def _parse_package_files(
         else:
             warnings.append(f"본문이 PDF({pdf_pick[0]})로만 제공되어 PDF 뷰어로 표시합니다.")
 
-    # Always preserve the original statement PDF as an asset when present in the package
-    if pdf_pick is not None and pdf_pick[1] and len(pdf_pick[1]) <= assets.MAX_ASSET_BYTES:
+    # Always preserve the original statement PDF as an asset when present in the package (verify PDF signature)
+    if (
+        pdf_pick is not None
+        and pdf_pick[1]
+        and pdf_pick[1].startswith(b"%PDF-")
+        and len(pdf_pick[1]) <= assets.MAX_ASSET_BYTES
+    ):
         cand_pdf_name = assets.sanitize_filename(Path(pdf_pick[0]).name) or "statement.pdf"
         if not cand_pdf_name.lower().endswith(".pdf"):
             cand_pdf_name = "statement.pdf"
@@ -2547,6 +2632,9 @@ def _parse_package_files(
             cand_pdf_name = "statement.pdf"
         statement_assets[cand_pdf_name] = pdf_pick[1]
         statement_pdf = cand_pdf_name
+    elif pdf_pick is not None:
+        prefer_pdf = False
+        warnings.append(f"PDF 지문({pdf_pick[0]})이 올바른 PDF 형식(%PDF-)이 아니어서 제외했습니다.")
 
     # Resolve title: problem.yaml -> domjudge-problem.ini -> problems.yaml -> statement title
     title = _extract_localized_text(yaml_meta.get("name"))
@@ -3070,6 +3158,7 @@ def _import_parsed_package(
     *,
     category: str,
     is_public: bool,
+    is_preparing: bool = False,
     problem_id: int | None = None,
     author: str = "",
     prefer_pdf: bool = False,
@@ -3109,10 +3198,10 @@ def _import_parsed_package(
             ts = now()
             conn.execute(
                 "INSERT INTO problems (id, title, source, author, description, input_spec, output_spec, hint,"
-                " time_limit_ms, memory_limit_mb, is_public, category, is_special_judge, is_interactive, pass_limit,"
+                " time_limit_ms, memory_limit_mb, is_public, is_preparing, category, is_special_judge, is_interactive, pass_limit,"
                 " validator_lang, validator_code, validator_filename, validator_files_json,"
                 " statement_pdf, prefer_pdf, created_at, updated_at)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     pid,
                     pkg.title,
@@ -3125,6 +3214,7 @@ def _import_parsed_package(
                     pkg.time_limit_ms,
                     pkg.memory_limit_mb,
                     1 if is_public else 0,
+                    1 if is_preparing else 0,
                     category,
                     1 if pkg.is_special_judge else 0,
                     1 if pkg.is_interactive else 0,
@@ -3176,6 +3266,7 @@ def _import_parsed_package(
         "source_url": pkg.source_url,
         "category": category,
         "is_public": is_public,
+        "is_preparing": is_preparing,
         "is_special_judge": pkg.is_special_judge,
         "is_interactive": pkg.is_interactive,
         "pass_limit": pkg.pass_limit,
@@ -3198,6 +3289,7 @@ def import_package(
     *,
     category: str = "OFFICIAL",
     is_public: bool = True,
+    is_preparing: bool = False,
     problem_id: int | None = None,
     source_override: str = "",
     author_override: str = "",
@@ -3214,6 +3306,7 @@ def import_package(
         pkg,
         category=cat,
         is_public=is_public,
+        is_preparing=is_preparing,
         problem_id=problem_id,
         author=author_override,
         prefer_pdf=prefer_pdf,
@@ -3226,6 +3319,7 @@ def import_contest_package(
     *,
     category: str = "OFFICIAL",
     is_public: bool = True,
+    is_preparing: bool = False,
     source_override: str = "",
     author_override: str = "",
     stop_on_error: bool = False,
@@ -3255,6 +3349,7 @@ def import_contest_package(
                 pkg,
                 category=cat,
                 is_public=is_public,
+                is_preparing=is_preparing,
                 author=author_override,
                 prefer_pdf=prefer_pdf,
             )

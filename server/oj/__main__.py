@@ -70,26 +70,30 @@ def main(argv=None) -> int:
 
     if cmd == "create-admin":
         from .db import connect, init_db, now
-        from .security import hash_password
+        from .security import MAX_PASSWORD_LEN, MIN_PASSWORD_LEN, USERNAME_RE, hash_password
 
         init_db()
+        username = args.username.strip()
+        if not USERNAME_RE.match(username):
+            print("username must be 3-20 alphanumeric/underscore characters", file=sys.stderr)
+            return 1
         password = args.password or getpass.getpass("password: ")
-        if len(password) < 6:
-            print("password must be at least 6 characters", file=sys.stderr)
+        if len(password) < MIN_PASSWORD_LEN or len(password) > MAX_PASSWORD_LEN:
+            print(f"password must be between {MIN_PASSWORD_LEN} and {MAX_PASSWORD_LEN} characters", file=sys.stderr)
             return 1
         conn = connect()
         try:
-            row = conn.execute("SELECT id FROM users WHERE username = ?", (args.username,)).fetchone()
+            row = conn.execute("SELECT id FROM users WHERE username = ?", (username,)).fetchone()
             if row:
                 conn.execute("UPDATE users SET is_admin = 1, password_hash = ? WHERE id = ?",
                              (hash_password(password), row["id"]))
-                print(f"updated '{args.username}' (admin)")
+                print(f"updated '{username}' (admin)")
             else:
                 conn.execute(
                     "INSERT INTO users (username, password_hash, is_admin, created_at) VALUES (?, ?, 1, ?)",
-                    (args.username, hash_password(password), now()),
+                    (username, hash_password(password), now()),
                 )
-                print(f"created admin '{args.username}'")
+                print(f"created admin '{username}'")
         finally:
             conn.close()
         return 0

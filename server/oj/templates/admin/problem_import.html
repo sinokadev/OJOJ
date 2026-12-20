@@ -38,6 +38,9 @@
       <input type="checkbox" name="is_public" value="1" {% if form_data.is_public %}checked{% endif %}> 공개
     </label>
     <label class="check">
+      <input type="checkbox" name="is_preparing" value="1" {% if form_data.is_preparing %}checked{% endif %}> 채점 준비중 (제출 불가)
+    </label>
+    <label class="check">
       <input type="checkbox" name="prefer_pdf" value="1" {% if form_data.prefer_pdf %}checked{% endif %}> PDF 지문 우선 표시
     </label>
   </div>

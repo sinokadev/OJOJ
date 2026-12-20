@@ -180,11 +180,24 @@ document.addEventListener("DOMContentLoaded", () => {
     });
   });
 
+  // 7b. Confirm dialogs without inline onsubmit handlers (CSP-safe)
+  document.querySelectorAll("form[data-confirm]").forEach((form) => {
+    form.addEventListener("submit", (e) => {
+      const msg = form.dataset.confirm || "진행할까요?";
+      if (!window.confirm(msg)) {
+        e.preventDefault();
+      }
+    });
+  });
+
   // 8. PDF.js statement viewer (responsive multi-page canvas renderer with zoom & fallback)
   const pdfViewer = document.querySelector("[data-pdf-viewer]");
   if (pdfViewer) {
     const pdfUrl = pdfViewer.dataset.pdfUrl;
+    const libCdnUrl = pdfViewer.dataset.pdfLib;
+    const libIntegrity = pdfViewer.dataset.pdfLibIntegrity;
     const workerCdnUrl = pdfViewer.dataset.pdfWorker;
+    const workerIntegrity = pdfViewer.dataset.pdfWorkerIntegrity;
     const pagesEl = pdfViewer.querySelector("[data-pdf-pages]");
     const statusEl = pdfViewer.querySelector("[data-pdf-status]");
     const fallbackEl = pdfViewer.querySelector("[data-pdf-fallback]");
@@ -200,35 +213,66 @@ document.addEventListener("DOMContentLoaded", () => {
       if (infoEl) infoEl.textContent = reason || "기본 뷰어";
     };
 
+    const fetchVerifiedBlobUrl = async (url, integrity) => {
+      if (!url) return null;
+      const opts = { mode: "cors", credentials: "omit" };
+      if (integrity) opts.integrity = integrity;
+      const res = await fetch(url, opts);
+      if (!res.ok) return null;
+      const code = await res.text();
+      return URL.createObjectURL(new Blob([code], { type: "application/javascript" }));
+    };
+
     const initPdfViewer = async () => {
-      if (typeof window.pdfjsLib === "undefined" || !pdfUrl) {
+      if (!pdfUrl || !libCdnUrl) {
         showFallback("기본 뷰어");
         return;
       }
+      let libBlobUrl = null;
       let workerBlobUrl = null;
+      let pdfjsLib = null;
+      try {
+        libBlobUrl = await fetchVerifiedBlobUrl(libCdnUrl, libIntegrity);
+        if (!libBlobUrl) {
+          showFallback("기본 뷰어");
+          return;
+        }
+        pdfjsLib = await import(libBlobUrl);
+      } catch {
+        if (libBlobUrl) URL.revokeObjectURL(libBlobUrl);
+        showFallback("기본 뷰어");
+        return;
+      }
+
       try {
         if (workerCdnUrl) {
-          const wRes = await fetch(workerCdnUrl);
-          if (wRes.ok) {
-            const wCode = await wRes.text();
-            workerBlobUrl = URL.createObjectURL(new Blob([wCode], { type: "application/javascript" }));
-            window.pdfjsLib.GlobalWorkerOptions.workerSrc = workerBlobUrl;
+          workerBlobUrl = await fetchVerifiedBlobUrl(workerCdnUrl, workerIntegrity);
+          if (workerBlobUrl) {
+            pdfjsLib.GlobalWorkerOptions.workerSrc = workerBlobUrl;
           }
         }
       } catch {
-        // Fall back to main-thread PDF.js rendering if cross-origin worker fetch fails
+        // Worker fetch failed; fall back to browser's built-in viewer below
+      }
+
+      if (!workerBlobUrl) {
+        if (libBlobUrl) URL.revokeObjectURL(libBlobUrl);
+        showFallback("기본 뷰어");
+        return;
       }
 
       let pdfDoc;
       try {
-        const loadingTask = window.pdfjsLib.getDocument({
+        const loadingTask = pdfjsLib.getDocument({
           url: pdfUrl,
-          disableWorker: !workerBlobUrl,
-          cMapUrl: "https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/cmaps/",
+          isEvalSupported: false,
+          cMapUrl: "https://cdn.jsdelivr.net/npm/pdfjs-dist@6.5.438/cmaps/",
           cMapPacked: true,
         });
         pdfDoc = await loadingTask.promise;
       } catch {
+        if (libBlobUrl) URL.revokeObjectURL(libBlobUrl);
+        if (workerBlobUrl) URL.revokeObjectURL(workerBlobUrl);
         showFallback("기본 뷰어");
         return;
       }
@@ -283,7 +327,7 @@ document.addEventListener("DOMContentLoaded", () => {
         for (const item of tasks) {
           if (mySeq !== renderSeq) return;
           const ctx = item.canvas.getContext("2d", { alpha: false });
-          await item.page.render({ canvasContext: ctx, viewport: item.renderVp }).promise;
+          await item.page.render({ canvas: item.canvas, canvasContext: ctx, viewport: item.renderVp }).promise;
           if (statusEl && mySeq === renderSeq) {
             statusEl.textContent = `PDF 렌더링 중... (${item.pageNum} / ${pdfDoc.numPages})`;
           }

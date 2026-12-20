@@ -33,6 +33,7 @@
         {{ problem_link(p.id, p.title) }}
         {% if p.category == 'UNOFFICIAL' %}<span class="tag tag-unofficial">번외</span>{% endif %}
         {% if p.is_special_judge %}<span class="tag tag-spj">스페셜 저지</span>{% endif %}
+        {% if p.is_preparing %}<span class="tag tag-preparing">채점 준비중</span>{% endif %}
         {% if not p.is_public %}<span class="tag">비공개</span>{% endif %}
         {% if p.my == 'solved' %}<span class="tag tag-ac">해결</span>{% elif p.my == 'tried' %}<span class="tag tag-wa">실패</span>{% endif %}
       </td>

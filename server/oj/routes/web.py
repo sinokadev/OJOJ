@@ -13,13 +13,16 @@ from fastapi import APIRouter, Depends, Form, HTTPException, Request
 from fastapi.responses import JSONResponse, RedirectResponse, Response
 
 from .. import assets, config, db, judging, ratelimit, testcases
-from ..db import get_db, now
+from ..db import get_db, now, transaction
 from ..markdown_render import render_markdown
 from ..security import (
+    MAX_PASSWORD_LEN,
+    MIN_PASSWORD_LEN,
+    USERNAME_RE,
     current_user,
     flash,
-    get_csrf_token,
     hash_password,
+    login_session,
     needs_rehash,
     require_user,
     safe_next_url,
@@ -163,7 +166,7 @@ def problem_list(request: Request, page: int = 1, q: str = "", category: str = "
     pg = paginate(total, page, PAGE_SIZE)
     rows = conn.execute(
         f"""
-        SELECT p.id, p.title, p.source, p.is_public, p.category, p.is_special_judge,
+        SELECT p.id, p.title, p.source, p.is_public, p.is_preparing, p.category, p.is_special_judge,
                COUNT(s.id) AS submit_count,
                COALESCE(SUM(s.result = 'AC'), 0) AS ac_count,
                COALESCE(SUM(s.result IN ('AC','WA','TLE','MLE','OLE','RE','CE')), 0) AS judged_count,
@@ -283,6 +286,7 @@ def problem_statement_pdf(
             "Content-Disposition": f'{disp}; filename="problem-{problem_id}.pdf"',
             "X-Content-Type-Options": "nosniff",
             "X-Frame-Options": "SAMEORIGIN",
+            "Content-Security-Policy": "default-src 'none'; frame-ancestors 'self'",
             "Cache-Control": "private, max-age=3600",
         },
     )
@@ -316,6 +320,8 @@ def problem_asset(request: Request, problem_id: int, filename: str, conn: sqlite
 def submit_form(request: Request, problem_id: int, conn: sqlite3.Connection = Depends(get_db)):
     user = require_user(request, conn)
     p = get_visible_problem(conn, problem_id, user)
+    if p["is_preparing"]:
+        raise HTTPException(403, "이 문제는 현재 채점 준비중이어서 제출할 수 없습니다.")
     language = request.session.get("last_language", "cpp17")
     return render(request, conn, "submit.html", p=p, language=language, source="")
 
@@ -326,6 +332,8 @@ def submit(request: Request, problem_id: int, language: str = Form(...), source:
     user = require_user(request, conn)
     ratelimit.check_rate_limit("submit", f"user:{user['id']}", limit=15, window_seconds=60)
     p = get_visible_problem(conn, problem_id, user)
+    if p["is_preparing"]:
+        raise HTTPException(403, "이 문제는 현재 채점 준비중이어서 제출할 수 없습니다.")
     error = None
     source = source.replace("\r\n", "\n")
     if language not in config.LANGUAGES:
@@ -515,13 +523,13 @@ def submission_detail(request: Request, submission_id: int, conn: sqlite3.Connec
 def gravatar_url(email: str, username: str, size: int = 160) -> str:
     clean = (email or "").strip().lower()
     if clean:
-        h = hashlib.md5(clean.encode("utf-8")).hexdigest()
+        h = hashlib.sha256(clean.encode("utf-8")).hexdigest()
         return f"https://www.gravatar.com/avatar/{h}?s={size}&d=identicon"
-    h = hashlib.md5(username.strip().lower().encode("utf-8")).hexdigest()
+    h = hashlib.sha256(username.strip().lower().encode("utf-8")).hexdigest()
     return f"https://www.gravatar.com/avatar/{h}?s={size}&d=identicon&f=y"
 
 
-def build_streak_data(conn: sqlite3.Connection, user_id: int) -> dict:
+def build_streak_data(conn: sqlite3.Connection, user_id: int, *, public_only: bool = False) -> dict:
     today = db.today()
     start_365 = today - timedelta(days=364)
     # Align grid start to Sunday (weekday(): Mon=0..Sun=6 -> (weekday()+1)%7 days since Sunday)
@@ -529,13 +537,16 @@ def build_streak_data(conn: sqlite3.Connection, user_id: int) -> dict:
 
     daily: dict[str, tuple[int, int]] = {}
     all_ac_dates: list[date] = []
+    public_join = "JOIN problems p ON p.id = s.problem_id" if public_only else ""
+    public_cond = "AND p.is_public = 1" if public_only else ""
     for r in conn.execute(
-        """
-        SELECT substr(submitted_at, 1, 10) AS d,
+        f"""
+        SELECT substr(s.submitted_at, 1, 10) AS d,
                COUNT(*) AS total,
-               COALESCE(SUM(result = 'AC'), 0) AS ac
-        FROM submissions
-        WHERE user_id = ?
+               COALESCE(SUM(s.result = 'AC'), 0) AS ac
+        FROM submissions s
+        {public_join}
+        WHERE s.user_id = ? {public_cond}
         GROUP BY d
         ORDER BY d
         """,
@@ -664,16 +675,18 @@ def user_profile(request: Request, username: str, conn: sqlite3.Connection = Dep
         (profile["id"], profile["id"]),
     ).fetchall()
 
+    public_only = not (me and me["is_admin"])
     lang_rows = conn.execute(
-        """
-        SELECT language,
+        f"""
+        SELECT s.language,
                COUNT(*) AS total,
-               COALESCE(SUM(result = 'AC'), 0) AS ac,
-               COUNT(DISTINCT CASE WHEN result = 'AC' THEN problem_id END) AS solved_problems
-        FROM submissions
-        WHERE user_id = ?
-        GROUP BY language
-        ORDER BY total DESC, language
+               COALESCE(SUM(s.result = 'AC'), 0) AS ac,
+               COUNT(DISTINCT CASE WHEN s.result = 'AC' THEN s.problem_id END) AS solved_problems
+        FROM submissions s
+        JOIN problems p ON p.id = s.problem_id
+        WHERE s.user_id = ? {public_filter}
+        GROUP BY s.language
+        ORDER BY total DESC, s.language
         """,
         (profile["id"],),
     ).fetchall()
@@ -691,7 +704,7 @@ def user_profile(request: Request, username: str, conn: sqlite3.Connection = Dep
         for r in lang_rows
     ]
 
-    streak = build_streak_data(conn, profile["id"])
+    streak = build_streak_data(conn, profile["id"], public_only=public_only)
     avatar = gravatar_url(profile["email"], profile["username"], size=180)
     is_me = bool(me and me["id"] == profile["id"])
 
@@ -745,8 +758,6 @@ def profile_settings_save(
 
 # --------------------------------------------------------------------------- auth
 
-USERNAME_RE = re.compile(r"^[A-Za-z0-9_]{3,20}$")
-
 
 def _safe_next(next_url: str) -> str:
     return safe_next_url(next_url)
@@ -760,16 +771,22 @@ def login_form(request: Request, next: str = "/", conn: sqlite3.Connection = Dep
 @router.post("/login")
 def login(request: Request, username: str = Form(...), password: str = Form(...), next: str = Form("/"),
           conn: sqlite3.Connection = Depends(get_db)):
+    uname = username.strip()
     ratelimit.check_rate_limit("login", ratelimit.client_ip(request), limit=10, window_seconds=60)
-    row = conn.execute("SELECT * FROM users WHERE username = ?", (username.strip(),)).fetchone()
+    if uname:
+        ratelimit.check_rate_limit("login_user", uname.lower()[:64], limit=15, window_seconds=300)
+    if len(password) > MAX_PASSWORD_LEN:
+        flash(request, "아이디 또는 비밀번호가 올바르지 않습니다.", "error")
+        return render(request, conn, "login.html", next=_safe_next(next), username=uname)
+    row = conn.execute("SELECT * FROM users WHERE username = ?", (uname,)).fetchone()
     if row is None or not verify_password(password, row["password_hash"]):
         flash(request, "아이디 또는 비밀번호가 올바르지 않습니다.", "error")
-        return render(request, conn, "login.html", next=_safe_next(next), username=username)
-    if needs_rehash(row["password_hash"]):
-        conn.execute("UPDATE users SET password_hash = ? WHERE id = ?", (hash_password(password), row["id"]))
-    request.session.clear()
-    request.session["uid"] = row["id"]
-    get_csrf_token(request)
+        return render(request, conn, "login.html", next=_safe_next(next), username=uname)
+    pw_hash = row["password_hash"]
+    if needs_rehash(pw_hash):
+        pw_hash = hash_password(password)
+        conn.execute("UPDATE users SET password_hash = ? WHERE id = ?", (pw_hash, row["id"]))
+    login_session(request, row["id"], pw_hash)
     return RedirectResponse(_safe_next(next), status_code=303)
 
 
@@ -798,8 +815,10 @@ def register(request: Request, username: str = Form(...), password: str = Form(.
     error = None
     if not USERNAME_RE.match(username):
         error = "아이디는 영문/숫자/밑줄 3~20자여야 합니다."
-    elif len(password) < 6:
-        error = "비밀번호는 6자 이상이어야 합니다."
+    elif len(password) < MIN_PASSWORD_LEN:
+        error = f"비밀번호는 {MIN_PASSWORD_LEN}자 이상이어야 합니다."
+    elif len(password) > MAX_PASSWORD_LEN:
+        error = f"비밀번호는 최대 {MAX_PASSWORD_LEN}자까지 입력할 수 있습니다."
     elif password != password2:
         error = "비밀번호가 일치하지 않습니다."
     elif conn.execute("SELECT 1 FROM users WHERE username = ?", (username,)).fetchone():
@@ -807,12 +826,22 @@ def register(request: Request, username: str = Form(...), password: str = Form(.
     if error:
         flash(request, error, "error")
         return render(request, conn, "register.html", first=first, username=username)
-    cur = conn.execute(
-        "INSERT INTO users (username, password_hash, is_admin, created_at) VALUES (?, ?, ?, ?)",
-        (username, hash_password(password), 1 if first else 0, now()),
-    )
-    request.session.clear()
-    request.session["uid"] = cur.lastrowid
-    get_csrf_token(request)
+
+    pw_hash = hash_password(password)
+    try:
+        with transaction(conn):
+            first = conn.execute("SELECT COUNT(*) FROM users").fetchone()[0] == 0
+            if not first and not config.get_site_config()["allow_register"]:
+                raise HTTPException(403, "현재 회원가입이 비활성화되어 있습니다.")
+            cur = conn.execute(
+                "INSERT INTO users (username, password_hash, is_admin, created_at) VALUES (?, ?, ?, ?)",
+                (username, pw_hash, 1 if first else 0, now()),
+            )
+            uid = cur.lastrowid
+    except sqlite3.IntegrityError:
+        flash(request, "이미 사용 중인 아이디입니다.", "error")
+        return render(request, conn, "register.html", first=False, username=username)
+
+    login_session(request, uid, pw_hash)
     flash(request, "가입을 환영합니다!" + (" 첫 번째 사용자이므로 관리자 권한이 부여되었습니다." if first else ""), "success")
     return RedirectResponse("/", status_code=303)

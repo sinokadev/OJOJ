@@ -40,6 +40,7 @@
     <label>시간 제한 (초) <input type="number" name="time_limit" step="0.1" min="0.1" max="60" value="{{ p.time_limit_ms / 1000 }}"></label>
     <label>메모리 제한 (MB) <input type="number" name="memory_limit" min="16" max="4096" value="{{ p.memory_limit_mb }}"></label>
     <label class="check"><input type="checkbox" name="is_public" value="1" {% if p.is_public %}checked{% endif %}> 공개</label>
+    <label class="check"><input type="checkbox" name="is_preparing" value="1" {% if p.is_preparing %}checked{% endif %}> 채점 준비중 (제출 불가)</label>
   </div>
 
   <fieldset class="spj-fieldset">

@@ -28,7 +28,7 @@
       <td class="actions-cell">
         <form method="post" action="/admin/testcases/{{ t.id }}/move" class="inline"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="direction" value="up"><button class="btn small" title="위로">▲</button></form>
         <form method="post" action="/admin/testcases/{{ t.id }}/move" class="inline"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="direction" value="down"><button class="btn small" title="아래로">▼</button></form>
-        <form method="post" action="/admin/testcases/{{ t.id }}/delete" class="inline" onsubmit="return confirm('테스트케이스 #{{ t.id }} 를 삭제할까요?')"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button class="btn small btn-danger">삭제</button></form>
+        <form method="post" action="/admin/testcases/{{ t.id }}/delete" class="inline" data-confirm="테스트케이스 #{{ t.id }} 를 삭제할까요?"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button class="btn small btn-danger">삭제</button></form>
       </td>
     </tr>
   {% else %}

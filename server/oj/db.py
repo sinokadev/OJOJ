@@ -35,6 +35,7 @@ CREATE TABLE IF NOT EXISTS problems (
     time_limit_ms      INTEGER NOT NULL DEFAULT 1000,
     memory_limit_mb    INTEGER NOT NULL DEFAULT 256,
     is_public          INTEGER NOT NULL DEFAULT 1,
+    is_preparing       INTEGER NOT NULL DEFAULT 0,
     category           TEXT NOT NULL DEFAULT 'OFFICIAL',
     is_special_judge   INTEGER NOT NULL DEFAULT 0,
     is_interactive     INTEGER NOT NULL DEFAULT 0,

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ipaddress
 import os
 import re
 import secrets
@@ -90,6 +91,56 @@ def enable_docs() -> bool:
 def internal_api_only() -> bool:
     """Restrict /api and /api/v4 judgehost endpoints to internal/private networks only."""
     return _env_bool("OJ_INTERNAL_API_ONLY", True)
+
+
+def trust_cf_header() -> bool:
+    """Whether to trust the CF-Connecting-IP header from trusted proxies (enable only behind Cloudflare)."""
+    return _env_bool("OJ_TRUST_CF_HEADER", False)
+
+
+_DEFAULT_TRUSTED_PROXIES = (
+    ipaddress.ip_network("127.0.0.0/8"),
+    ipaddress.ip_network("::1/128"),
+    ipaddress.ip_network("10.0.0.0/8"),
+    ipaddress.ip_network("172.16.0.0/12"),
+    ipaddress.ip_network("192.168.0.0/16"),
+    ipaddress.ip_network("fc00::/7"),
+)
+
+
+def trusted_proxies() -> tuple[ipaddress.IPv4Network | ipaddress.IPv6Network, ...]:
+    """Return networks allowed to supply forwarding headers (override via OJ_TRUSTED_PROXIES)."""
+    raw = os.environ.get("OJ_TRUSTED_PROXIES")
+    if raw is None:
+        return _DEFAULT_TRUSTED_PROXIES
+    cleaned = raw.strip()
+    if not cleaned or cleaned.lower() in ("none", "false", "0"):
+        return ()
+    nets: list[ipaddress.IPv4Network | ipaddress.IPv6Network] = []
+    for part in cleaned.split(","):
+        token = part.strip()
+        if not token:
+            continue
+        try:
+            nets.append(ipaddress.ip_network(token, strict=False))
+        except ValueError:
+            continue
+    return tuple(nets)
+
+
+def is_trusted_proxy_ip(host: str | None) -> bool:
+    if not host:
+        return False
+    try:
+        ip = ipaddress.ip_address(host.strip())
+    except ValueError:
+        return False
+    return any(ip in net for net in trusted_proxies())
+
+
+def admin_api_token() -> str:
+    """Optional bearer token required for privileged API operations (e.g. problem import)."""
+    return os.environ.get("OJ_ADMIN_API_TOKEN", "").strip()
 
 
 def get_site_config() -> dict:

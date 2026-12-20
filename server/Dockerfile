@@ -2,9 +2,11 @@ FROM python:3.13-slim
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends tzdata poppler-utils \
-    && rm -rf /var/lib/apt/lists/*
+    && rm -rf /var/lib/apt/lists/* \
+    && groupadd --gid 1000 ojoj \
+    && useradd --uid 1000 --gid 1000 --create-home --shell /usr/sbin/nologin ojoj
 
-COPY --from=ghcr.io/astral-sh/uv:latest /uv /uvx /bin/
+COPY --from=ghcr.io/astral-sh/uv:0.11.28 /uv /uvx /bin/
 
 WORKDIR /app/server
 
@@ -19,7 +21,11 @@ RUN uv sync --frozen --no-dev
 
 COPY server/oj ./oj
 COPY server/entrypoint.sh ./entrypoint.sh
-RUN chmod +x ./entrypoint.sh && mkdir -p /data
+RUN chmod +x ./entrypoint.sh \
+    && mkdir -p /data \
+    && chown -R ojoj:ojoj /app/server /data
+
+USER ojoj
 
 EXPOSE 8000
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import html
 import re
+import secrets
 from html.parser import HTMLParser
 from urllib.parse import urlsplit
 
@@ -27,9 +28,10 @@ ALLOWED_TAGS = frozenset({
     "a", "img", "span", "div",
 })
 VOID_TAGS = frozenset({"br", "hr", "img"})
+DROP_VOID_TAGS = frozenset({"embed", "input", "meta", "link"})
 DROP_CONTENT_TAGS = frozenset({
-    "script", "style", "iframe", "object", "embed", "svg", "math",
-    "form", "input", "textarea", "button", "select", "option", "meta", "link",
+    "script", "style", "iframe", "object", "svg", "math",
+    "form", "textarea", "button", "select", "option",
 })
 LANG_CLASS_RE = re.compile(r"^language-[A-Za-z0-9_+-]{1,32}$")
 SAFE_BLOCK_CLASSES = frozenset({
@@ -73,6 +75,9 @@ def _is_safe_url(url: str, allowed_schemes: frozenset[str]) -> bool:
     if not u or any(ord(c) < 32 for c in u):
         return False
     parsed = urlsplit(u)
+    if not parsed.scheme and parsed.netloc:
+        # Block protocol-relative URLs (e.g., //evil.example/...)
+        return False
     return parsed.scheme.lower() in allowed_schemes
 
 
@@ -85,6 +90,8 @@ class _HTMLSanitizer(HTMLParser):
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         t = tag.lower()
+        if t in DROP_VOID_TAGS:
+            return
         if self._drop_depth > 0:
             if t in DROP_CONTENT_TAGS:
                 self._drop_depth += 1
@@ -214,11 +221,13 @@ def _transform_task_lists(html_text: str) -> str:
 def render_markdown(text: str) -> str:
     if not text:
         return ""
+    nonce = secrets.token_hex(6)
+    ph_prefix = f"OJMATHPH{nonce}I"
     stash: list[str] = []
 
     def protect_math(m: re.Match) -> str:
         stash.append(html.escape(m.group(0)))
-        return f"OJMATHPH{len(stash) - 1}X"
+        return f"{ph_prefix}{len(stash) - 1}X"
 
     # Do not treat '$' or '~~' inside code blocks/spans as math or strikethrough.
     parts = CODE_RE.split(text)
@@ -233,4 +242,9 @@ def render_markdown(text: str) -> str:
     safe_html = _transform_github_alerts(safe_html)
     safe_html = _transform_task_lists(safe_html)
     safe_html = TABLE_WRAP_RE.sub(r'<div class="table-wrap">\1</div>', safe_html)
-    return re.sub(r"OJMATHPH(\d+)X", lambda m: stash[int(m.group(1))], safe_html)
+
+    def _restore_math(m: re.Match) -> str:
+        idx = int(m.group(1))
+        return stash[idx] if 0 <= idx < len(stash) else m.group(0)
+
+    return re.sub(rf"{ph_prefix}(\d+)X", _restore_math, safe_html)

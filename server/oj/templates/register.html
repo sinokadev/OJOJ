@@ -7,8 +7,8 @@
   <form method="post" action="/register">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <label>아이디 <input type="text" name="username" value="{{ username or '' }}" pattern="[A-Za-z0-9_]{3,20}" required autofocus></label>
-    <label>비밀번호 <input type="password" name="password" minlength="6" required></label>
-    <label>비밀번호 확인 <input type="password" name="password2" minlength="6" required></label>
+    <label>비밀번호 <input type="password" name="password" minlength="8" maxlength="256" required></label>
+    <label>비밀번호 확인 <input type="password" name="password2" minlength="8" maxlength="256" required></label>
     <button class="btn btn-primary">가입</button>
   </form>
 </div>

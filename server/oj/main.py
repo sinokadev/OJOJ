@@ -27,9 +27,33 @@ async def lifespan(app: FastAPI):
     yield
 
 
+_PROXY_HEADERS = (
+    "cf-connecting-ip",
+    "x-forwarded-for",
+    "x-real-ip",
+    "forwarded",
+    "true-client-ip",
+)
+
+_DEFAULT_CSP = (
+    "default-src 'self'; "
+    "script-src 'self' https://cdn.jsdelivr.net blob:; "
+    "worker-src 'self' blob:; "
+    "style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; "
+    "font-src 'self' https://cdn.jsdelivr.net data:; "
+    "img-src 'self' https://www.gravatar.com https: data: blob:; "
+    "connect-src 'self' https://cdn.jsdelivr.net; "
+    "frame-src 'self'; "
+    "object-src 'none'; "
+    "base-uri 'self'; "
+    "form-action 'self'; "
+    "frame-ancestors 'none'"
+)
+
+
 def _is_internal_client(request: Request) -> bool:
     """Allow direct calls from loopback/RFC1918 private networks only (block proxied external traffic)."""
-    if request.headers.get("cf-connecting-ip") or request.headers.get("x-forwarded-for"):
+    if any(request.headers.get(h) for h in _PROXY_HEADERS):
         return False
     host = request.client.host if request.client else ""
     if not host:
@@ -74,6 +98,7 @@ def create_app() -> FastAPI:
         response.headers.setdefault("X-Frame-Options", "DENY")
         response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
         response.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+        response.headers.setdefault("Content-Security-Policy", _DEFAULT_CSP)
         if https_mode:
             response.headers.setdefault("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
         return response

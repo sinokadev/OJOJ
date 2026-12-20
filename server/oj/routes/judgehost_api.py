@@ -15,16 +15,24 @@ from fastapi import APIRouter, Depends, HTTPException, Request, UploadFile
 from fastapi.responses import JSONResponse, Response
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
 
-from .. import config, executables, judging, problem_package, testcases
+from .. import config, executables, judging, problem_package, ratelimit, testcases
 from ..db import get_db, now, transaction
 
 log = logging.getLogger("oj.judgehost_api")
 
 security = HTTPBasic(auto_error=False)
 _creds: tuple[str, str] | None = None
+_HOSTNAME_RE = re.compile(r"^[A-Za-z0-9_.@-]{1,64}$")
 
 
-def judgehost_auth(credentials: HTTPBasicCredentials | None = Depends(security)) -> str:
+def _validate_hostname(hostname: str) -> str:
+    cleaned = hostname.strip()
+    if not cleaned or not _HOSTNAME_RE.fullmatch(cleaned):
+        raise HTTPException(400, "invalid hostname")
+    return cleaned
+
+
+def judgehost_auth(request: Request, credentials: HTTPBasicCredentials | None = Depends(security)) -> str:
     global _creds
     if _creds is None:
         _creds = config.ensure_restapi_secret()
@@ -34,6 +42,7 @@ def judgehost_auth(credentials: HTTPBasicCredentials | None = Depends(security))
         or not secrets.compare_digest(credentials.username.encode(), user.encode())
         or not secrets.compare_digest(credentials.password.encode(), password.encode())
     ):
+        ratelimit.check_rate_limit("judgehost_auth_fail", ratelimit.client_ip(request), limit=20, window_seconds=60)
         raise HTTPException(status_code=401, detail="Unauthorized", headers={"WWW-Authenticate": 'Basic realm="judgehost"'})
     return credentials.username
 
@@ -146,9 +155,7 @@ def list_judgehosts(conn: sqlite3.Connection = Depends(get_db)):
 @router.post("/judgehosts")
 async def register_judgehost(request: Request, conn: sqlite3.Connection = Depends(get_db)):
     form = await _form(request)
-    hostname = form.get("hostname", "").strip()
-    if not hostname or not re.fullmatch(r"[A-Za-z0-9_.@-]{1,64}", hostname):
-        raise HTTPException(400, "invalid hostname")
+    hostname = _validate_hostname(form.get("hostname", ""))
     returned = []
     with transaction(conn):
         conn.execute(
@@ -177,6 +184,7 @@ async def register_judgehost(request: Request, conn: sqlite3.Connection = Depend
 
 @router.put("/judgehosts/{hostname}")
 async def update_judgehost(hostname: str, request: Request, conn: sqlite3.Connection = Depends(get_db)):
+    hostname = _validate_hostname(hostname)
     form = await _form(request)
     active = 1 if form.get("active", "1") in ("1", "true") else 0
     conn.execute(
@@ -189,6 +197,7 @@ async def update_judgehost(hostname: str, request: Request, conn: sqlite3.Connec
 
 @router.post("/judgehosts/next-judging/{hostname}")
 def next_judging(hostname: str, conn: sqlite3.Connection = Depends(get_db)):
+    hostname = _validate_hostname(hostname)
     return judging.assign_next(conn, hostname)
 
 
@@ -196,9 +205,7 @@ def next_judging(hostname: str, conn: sqlite3.Connection = Depends(get_db)):
 async def fetch_work(request: Request, conn: sqlite3.Connection = Depends(get_db)):
     """DOMjudge 8.3+/9.0 work-fetching endpoint returning JudgeTask items."""
     form = await _form(request)
-    hostname = (form.get("hostname") or request.query_params.get("hostname") or "").strip()
-    if not hostname:
-        raise HTTPException(400, "hostname required")
+    hostname = _validate_hostname(form.get("hostname") or request.query_params.get("hostname") or "")
     job = judging.assign_next(conn, hostname)
     if job is None:
         return []
@@ -408,7 +415,10 @@ async def add_judging_run(hostname: str, judgingid: int, request: Request, conn:
             meta = _b64decode(run.get("output_metadata") or run.get("metadata"))
             memory_kb = _memory_kb_from_metadata(meta)
             if memory_kb is None and run.get("memory_kb"):
-                memory_kb = int(run["memory_kb"])
+                try:
+                    memory_kb = int(run["memory_kb"])
+                except (ValueError, TypeError):
+                    memory_kb = None
             conn.execute(
                 "INSERT OR REPLACE INTO judging_runs (judging_id, testcase_id, runresult, runtime, memory_kb,"
                 " output_error, output_system, output_diff, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -484,12 +494,24 @@ def testcase_file(testcaseid: int, kind: str, conn: sqlite3.Connection = Depends
 
 @router.post("/contests/{cid}/problems")
 async def import_contest_problem(cid: str, request: Request, conn: sqlite3.Connection = Depends(get_db)):
-    """DOMjudge-compatible problem package (.zip) import endpoint."""
+    """DOMjudge-compatible problem package (.zip) import endpoint (requires separate OJ_ADMIN_API_TOKEN)."""
+    expected_token = config.admin_api_token()
+    if not expected_token:
+        raise HTTPException(403, "API problem import is disabled (set OJ_ADMIN_API_TOKEN to enable)")
+    provided_token = (request.headers.get("x-admin-token") or "").strip()
+    if not provided_token or not secrets.compare_digest(provided_token.encode(), expected_token.encode()):
+        ratelimit.check_rate_limit("admin_api_auth_fail", ratelimit.client_ip(request), limit=10, window_seconds=60)
+        raise HTTPException(403, "invalid admin API token")
+
     form = await request.form()
     upload = form.get("zip") or form.get("package") or form.get("problem_zip")
     if upload is None or not hasattr(upload, "read"):
         raise HTTPException(400, "[패키지 검증] multipart 필드에 'zip' 파일이 필요합니다.")
-    raw_zip = await upload.read(config.MAX_ZIP_UPLOAD_BYTES + 1)
+    try:
+        raw_zip = await upload.read(config.MAX_ZIP_UPLOAD_BYTES + 1)
+    finally:
+        if hasattr(upload, "close"):
+            await upload.close()
     category = str(form.get("category") or "OFFICIAL").strip().upper()
     is_public = str(form.get("is_public") or "1").strip().lower() not in ("0", "false", "no")
     raw_pid = str(form.get("problem") or form.get("problem_id") or "").strip()

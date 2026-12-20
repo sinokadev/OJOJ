@@ -248,6 +248,14 @@ button.small {
   border-color: var(--danger-hover);
   color: #fff;
 }
+.btn-disabled {
+  background: var(--surface);
+  border-color: var(--border);
+  color: var(--muted);
+  cursor: not-allowed;
+  opacity: 0.7;
+  pointer-events: none;
+}
 
 input[type="text"],
 input[type="password"],
@@ -393,6 +401,7 @@ textarea:focus {
 .tag-wa { background: #ffebe9; border-color: #ff818266; color: #82071e; }
 .tag-spj { background: #ddf4ff; border-color: #54aeff66; color: #0550ae; }
 .tag-unofficial { background: #fff8c5; border-color: #d4a72c66; color: #7d4e00; }
+.tag-preparing { background: #fff1e5; border-color: #f0883e66; color: #9a3412; }
 
 /* Filter tabs */
 .tabs {

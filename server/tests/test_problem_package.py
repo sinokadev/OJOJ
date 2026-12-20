@@ -14,7 +14,7 @@ from unittest import mock
 
 from fastapi import Request
 
-from oj import assets, config, db, executables, judging, markdown_render, migrations, problem_package, testcases
+from oj import assets, config, db, executables, judging, markdown_render, migrations, problem_package, security, testcases
 from oj.routes import admin as admin_routes
 from oj.routes import judgehost_api as jh_routes
 from oj.routes import web as web_routes
@@ -887,7 +887,7 @@ class PartialFailureAndRollbackTests(_TempDBTestCase):
         body_pdf = resp_pdf_view.body.decode("utf-8")
         self.assertIn("data-pdf-viewer", body_pdf)
         self.assertIn(f"/problems/{pid}/statement.pdf", body_pdf)
-        self.assertIn("pdf.min.js", body_pdf)
+        self.assertIn("pdf.min.mjs", body_pdf)
         self.assertIn(f"/problems/{pid}?view=md", body_pdf)
 
         # Toggle to Markdown view -> Markdown shown + link back to PDF
@@ -1069,7 +1069,12 @@ class AdminImportRouteTests(_TempDBTestCase):
                 (b"content-type", f"multipart/form-data; boundary={boundary}".encode()),
                 (b"accept", accept.encode()),
             ],
-            "session": {"uid": self.admin_id, "csrf": "testtoken", "flashes": []},
+            "session": {
+                "uid": self.admin_id,
+                "pw_sig": security.password_fingerprint("dummyhash"),
+                "csrf_token": "testtoken",
+                "flashes": [],
+            },
         }
         return Request(scope, receive)
 

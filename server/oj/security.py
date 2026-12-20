@@ -13,9 +13,14 @@ from urllib.parse import urlsplit
 import bcrypt
 from fastapi import HTTPException, Request
 
+from . import config
+
 BCRYPT_ROUNDS = 12
 BCRYPT_SHA256_PREFIX = "bcrypt_sha256$"
 _BCRYPT_BODY_RE = re.compile(r"^[./A-Za-z0-9]{53}$")
+USERNAME_RE = re.compile(r"^[A-Za-z0-9_]{3,20}$")
+MIN_PASSWORD_LEN = 8
+MAX_PASSWORD_LEN = 256
 
 
 def _prehash(password: str) -> bytes:
@@ -98,14 +103,39 @@ def needs_rehash(stored: str) -> bool:
     return False
 
 
-def current_user(request: Request, conn: sqlite3.Connection) -> sqlite3.Row | None:
+def password_fingerprint(password_hash: str) -> str:
+    """Short HMAC tag of the user's stored password hash to invalidate sessions on password change."""
+    key = config.get_secret_key().encode("utf-8")
+    return hmac.new(key, (password_hash or "").encode("utf-8"), hashlib.sha256).hexdigest()[:32]
+
+
+def login_session(request: Request, user_id: int, password_hash: str) -> None:
+    """Regenerate session and bind it to the user's current password hash."""
+    request.session.clear()
+    request.session["uid"] = int(user_id)
+    request.session["pw_sig"] = password_fingerprint(password_hash)
+    get_csrf_token(request)
+
+
+def current_user(request: Request, conn: sqlite3.Connection) -> dict | None:
     uid = request.session.get("uid")
     if not uid:
         return None
-    user = conn.execute("SELECT id, username, is_admin FROM users WHERE id = ?", (uid,)).fetchone()
-    if user is None:
+    row = conn.execute(
+        "SELECT id, username, is_admin, password_hash FROM users WHERE id = ?",
+        (uid,),
+    ).fetchone()
+    if row is None:
         request.session.pop("uid", None)
-    return user
+        request.session.pop("pw_sig", None)
+        return None
+    sig = request.session.get("pw_sig")
+    expected_sig = password_fingerprint(row["password_hash"])
+    if not isinstance(sig, str) or not hmac.compare_digest(sig, expected_sig):
+        request.session.pop("uid", None)
+        request.session.pop("pw_sig", None)
+        return None
+    return {"id": row["id"], "username": row["username"], "is_admin": row["is_admin"]}
 
 
 class LoginRequired(Exception):
@@ -117,14 +147,14 @@ class AdminRequired(Exception):
     pass
 
 
-def require_user(request: Request, conn: sqlite3.Connection) -> sqlite3.Row:
+def require_user(request: Request, conn: sqlite3.Connection) -> dict:
     user = current_user(request, conn)
     if user is None:
         raise LoginRequired(str(request.url.path) + (f"?{request.url.query}" if request.url.query else ""))
     return user
 
 
-def require_admin(request: Request, conn: sqlite3.Connection) -> sqlite3.Row:
+def require_admin(request: Request, conn: sqlite3.Connection) -> dict:
     user = require_user(request, conn)
     if not user["is_admin"]:
         raise AdminRequired()
@@ -172,13 +202,20 @@ async def verify_csrf(request: Request) -> None:
         raise HTTPException(403, "잘못된 요청 출처입니다.")
 
     origin = (request.headers.get("origin") or "").strip()
-    if origin and origin != "null":
-        expected_host = (request.headers.get("x-forwarded-host") or request.headers.get("host") or "").strip().lower()
+    if origin:
+        if origin.lower() == "null":
+            raise HTTPException(403, "잘못된 요청 출처입니다.")
+        peer = request.client.host if request.client else None
+        fwd_host = request.headers.get("x-forwarded-host") if config.is_trusted_proxy_ip(peer) else None
+        expected_host = (fwd_host or request.headers.get("host") or "").strip().lower()
         origin_host = (urlsplit(origin).netloc or "").strip().lower()
         if expected_host and origin_host != expected_host:
             raise HTTPException(403, "잘못된 요청 출처입니다.")
 
     expected = request.session.get("csrf_token")
+    if not isinstance(expected, str) or not expected:
+        raise HTTPException(403, "CSRF 토큰이 유효하지 않습니다. 페이지를 새로고침한 뒤 다시 시도해 주세요.")
+
     submitted = request.headers.get("x-csrf-token")
     if not submitted:
         try:
@@ -188,10 +225,5 @@ async def verify_csrf(request: Request) -> None:
         except Exception:
             submitted = None
 
-    if (
-        not isinstance(expected, str)
-        or not isinstance(submitted, str)
-        or not expected
-        or not hmac.compare_digest(expected, submitted)
-    ):
+    if not isinstance(submitted, str) or not hmac.compare_digest(expected, submitted):
         raise HTTPException(403, "CSRF 토큰이 유효하지 않습니다. 페이지를 새로고침한 뒤 다시 시도해 주세요.")
