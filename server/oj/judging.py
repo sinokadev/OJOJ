@@ -116,16 +116,29 @@ def assign_next(conn: sqlite3.Connection, hostname: str) -> dict | None:
         ).fetchone()
         if sub is None:
             return None
+        tcs = conn.execute(
+            "SELECT id, rank, md5_input, md5_output FROM testcases WHERE problem_id = ? ORDER BY rank, id",
+            (sub["problem_id"],),
+        ).fetchall()
+        if not tcs:
+            ts = now()
+            conn.execute(
+                "INSERT INTO judgings (submission_id, judgehost, started_at, ended_at, result, valid, error)"
+                " VALUES (?, ?, ?, ?, 'IE', 1, 'problem has no testcases')",
+                (sub["id"], hostname, ts, ts),
+            )
+            conn.execute(
+                "UPDATE submissions SET result = 'IE', judged_at = ? WHERE id = ?",
+                (ts, sub["id"]),
+            )
+            log.warning("submission #%s (problem #%s) marked IE: problem has no testcases", sub["id"], sub["problem_id"])
+            return None
         cur = conn.execute(
             "INSERT INTO judgings (submission_id, judgehost, started_at, valid) VALUES (?, ?, ?, 1)",
             (sub["id"], hostname, now()),
         )
         judging_id = cur.lastrowid
         conn.execute("UPDATE submissions SET result = 'JG' WHERE id = ?", (sub["id"],))
-        tcs = conn.execute(
-            "SELECT id, rank, md5_input, md5_output FROM testcases WHERE problem_id = ? ORDER BY rank, id",
-            (sub["problem_id"],),
-        ).fetchall()
 
     lang = config.LANGUAGES[sub["language"]]
     maxruntime = sub["time_limit_ms"] / 1000 * lang["time_factor"] + lang["time_extra"]

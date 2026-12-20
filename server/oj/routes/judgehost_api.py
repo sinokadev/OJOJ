@@ -6,6 +6,7 @@ import base64
 import binascii
 import hashlib
 import json
+import logging
 import re
 import secrets
 import sqlite3
@@ -16,6 +17,8 @@ from fastapi.security import HTTPBasic, HTTPBasicCredentials
 
 from .. import config, executables, judging, problem_package, testcases
 from ..db import get_db, now, transaction
+
+log = logging.getLogger("oj.judgehost_api")
 
 security = HTTPBasic(auto_error=False)
 _creds: tuple[str, str] | None = None
@@ -261,8 +264,19 @@ async def fetch_work(request: Request, conn: sqlite3.Connection = Depends(get_db
                     "testcase_id": str(tc["testcaseid"]),
                     "testcase_hash": f"{tc['md5sum_input']}_{tc['md5sum_output']}",
                 })
+        log.info(
+            "assigned s%s (p%s, %s, compare=%s, %d tc) -> %s (j%s)",
+            job["submitid"],
+            job["probid"],
+            job["langid"],
+            job["compare"],
+            len(tasks),
+            hostname,
+            job["judgingid"],
+        )
         return tasks
     except Exception as e:
+        log.exception("fetch-work failed for s%s on %s: %s", job["submitid"], hostname, e)
         judging.abort_judging(conn, job["judgingid"], f"fetch-work failed: {e}")
         raise
 
