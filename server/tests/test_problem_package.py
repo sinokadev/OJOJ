@@ -119,6 +119,33 @@ class SinglePackageBackwardCompatTests(_TempDBTestCase):
         self.assertIsNotNone(row)
         self.assertEqual(row["source"], "Sample Contest 2025")
 
+    def test_next_problem_id_picks_smallest_unused_gap(self) -> None:
+        base = config.FIRST_PROBLEM_ID
+        self.assertEqual(db.next_problem_id(self.conn), base)
+
+        ts = db.now()
+        for pid in (500, base, base + 2, 9999):
+            self.conn.execute(
+                "INSERT INTO problems (id, title, created_at, updated_at) VALUES (?, ?, ?, ?)",
+                (pid, f"P{pid}", ts, ts),
+            )
+        # Must pick base + 1 (not 10000)
+        self.assertEqual(db.next_problem_id(self.conn), base + 1)
+
+        # Contest import fills smallest gaps in order (base+1, base+3, base+4)
+        entries: dict[str, bytes | str] = {
+            "problems.yaml": "- id: a\n  label: A\n- id: b\n  label: B\n- id: c\n  label: C\n",
+            **_prefixed("a", _basic_problem_files(yaml_text="name: A\n")),
+            **_prefixed("b", _basic_problem_files(yaml_text="name: B\n")),
+            **_prefixed("c", _basic_problem_files(yaml_text="name: C\n")),
+        }
+        res = problem_package.import_contest_package(self.conn, _make_zip(entries))
+        self.assertEqual([p["problem_id"] for p in res["imported"]], [base + 1, base + 3, base + 4])
+
+        # Deleting base frees it up as the next smallest ID
+        self.conn.execute("DELETE FROM problems WHERE id = ?", (base,))
+        self.assertEqual(db.next_problem_id(self.conn), base)
+
     def test_single_problem_with_wrapper_and_attachment_zip_is_not_contest(self) -> None:
         files = _basic_problem_files(
             extra={"attachments/helper.zip": _make_zip({"readme.txt": "hello"})}

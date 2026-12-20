@@ -156,8 +156,16 @@ def transaction(conn: sqlite3.Connection):
 
 
 def next_problem_id(conn: sqlite3.Connection) -> int:
-    row = conn.execute("SELECT MAX(id) AS m FROM problems").fetchone()
-    return max(config.FIRST_PROBLEM_ID, (row["m"] or config.FIRST_PROBLEM_ID - 1) + 1)
+    """Return the smallest unused problem ID >= config.FIRST_PROBLEM_ID."""
+    candidate = config.FIRST_PROBLEM_ID
+    cur = conn.execute("SELECT id FROM problems WHERE id >= ? ORDER BY id", (candidate,))
+    for row in cur:
+        pid = row[0]
+        if pid == candidate:
+            candidate += 1
+        elif pid > candidate:
+            break
+    return candidate
 
 
 SAMPLE_PROBLEM = {
