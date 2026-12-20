@@ -88,7 +88,7 @@ document.addEventListener("DOMContentLoaded", () => {
     syncHighlight();
   }
 
-  // 5. Poll pending/judging rows on /status and /submissions/{id}
+  // 5. Poll pending/judging rows on /submissions and /submissions/{id}
   const table = document.querySelector("[data-status-table]");
   if (table) {
     const poll = async () => {
@@ -96,7 +96,7 @@ document.addEventListener("DOMContentLoaded", () => {
       if (pendingRows.length === 0) return;
       const ids = pendingRows.map((r) => r.dataset.sid).join(",");
       try {
-        const res = await fetch(`/status/poll?ids=${encodeURIComponent(ids)}`);
+        const res = await fetch(`/submissions/poll?ids=${encodeURIComponent(ids)}`);
         if (!res.ok) return;
         const items = await res.json();
         let shouldReload = false;

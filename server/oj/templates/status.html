@@ -1,51 +1,46 @@
 {% extends "base.html" %}
-{% from "_macros.html" import pagination, result_badge %}
-{% block title %}채점 현황 - {{ site_name }}{% endblock %}
+{% block title %}상태 - {{ site_name }}{% endblock %}
 {% block content %}
 <div class="page-head">
-  <h1>채점 현황</h1>
+  <h1>상태</h1>
 </div>
-<form method="get" action="/status" class="filters">
-  <input type="text" name="problem_id" value="{{ filters.problem_id }}" placeholder="문제 번호" size="8">
-  <input type="text" name="user" value="{{ filters.user }}" placeholder="아이디" size="12">
-  <select name="language">
-    <option value="">모든 언어</option>
-    {% for lid, lang in LANGUAGES.items() %}
-      <option value="{{ lid }}" {% if filters.language == lid %}selected{% endif %}>{{ lang.name }}</option>
-    {% endfor %}
-  </select>
-  <select name="result">
-    <option value="">모든 결과</option>
-    {% for code, r in RESULTS.items() %}
-      <option value="{{ code }}" {% if filters.result == code %}selected{% endif %}>{{ r.label }}</option>
-    {% endfor %}
-  </select>
-  <button>검색</button>
-</form>
-<table class="table status-table" data-status-table>
+
+<table class="table">
   <thead>
     <tr>
-      <th class="num">제출 번호</th><th>아이디</th><th class="num">문제</th><th>결과</th>
-      <th class="num">메모리</th><th class="num">시간</th><th>언어</th><th class="num">코드 길이</th><th>제출한 시간</th>
+      <th>항목</th>
+      <th class="num">개수</th>
+      <th>비고</th>
     </tr>
   </thead>
   <tbody>
-  {% for s in subs %}
-    <tr data-sid="{{ s.id }}" {% if s.result in ('PD', 'JG') %}data-pending{% endif %}>
-      <td class="num">{% if s.can_view %}<a href="/submissions/{{ s.id }}">{{ s.id }}</a>{% else %}{{ s.id }}{% endif %}</td>
-      <td><a href="/users/{{ s.username }}">{{ s.username }}</a></td>
-      <td class="num"><a href="/problems/{{ s.problem_id }}" title="{{ s.title }}">{{ s.problem_id }}</a></td>
-      <td class="col-result">{% if s.can_view and s.result == 'CE' %}<a href="/submissions/{{ s.id }}">{{ result_badge(s.result, s.progress) }}</a>{% else %}{{ result_badge(s.result, s.progress) }}{% endif %}</td>
-      <td class="num col-memory">{% if s.memory_kb is not none %}{{ s.memory_kb }} <span class="unit">KB</span>{% endif %}</td>
-      <td class="num col-time">{% if s.time_ms is not none %}{{ s.time_ms }} <span class="unit">ms</span>{% endif %}</td>
-      <td>{% if s.can_view %}<a href="/submissions/{{ s.id }}">{{ LANGUAGES[s.language].name }}</a>{% else %}{{ LANGUAGES[s.language].name }}{% endif %}</td>
-      <td class="num">{{ s.code_length }} <span class="unit">B</span></td>
-      <td class="muted">{{ s.submitted_at }}</td>
+    <tr>
+      <td>채점 가능한 채점 서버</td>
+      <td class="num">
+        <b>{{ stats.available_judges }}</b> <span class="unit">대</span>
+        {% if stats.available_judges > 0 %}
+          <span class="tag tag-ac">정상</span>
+        {% else %}
+          <span class="tag tag-wa">채점 불가</span>
+        {% endif %}
+      </td>
+      <td class="muted small">전체 등록 {{ stats.total_judges }}대 중 활성 상태이며 최근 {{ stats.online_window_sec }}초 이내 응답</td>
     </tr>
-  {% else %}
-    <tr><td colspan="9" class="empty">제출이 없습니다.</td></tr>
-  {% endfor %}
+    <tr>
+      <td>총 문제 수</td>
+      <td class="num"><a href="/problems"><b>{{ stats.problem_count }}</b></a> <span class="unit">개</span></td>
+      <td class="muted small">{% if user and user.is_admin %}전체 등록 문제 (비공개 포함){% else %}공개된 문제{% endif %}</td>
+    </tr>
+    <tr>
+      <td>총 제출 수</td>
+      <td class="num"><a href="/submissions"><b>{{ stats.submission_count }}</b></a> <span class="unit">건</span></td>
+      <td class="muted small">{% if user and user.is_admin %}전체 누적 제출{% else %}공개 문제 누적 제출{% endif %}</td>
+    </tr>
+    <tr>
+      <td>총 유저 수</td>
+      <td class="num"><b>{{ stats.user_count }}</b> <span class="unit">명</span></td>
+      <td class="muted small">전체 가입 사용자</td>
+    </tr>
   </tbody>
 </table>
-{{ pagination(pg, "/status", query) }}
 {% endblock %}

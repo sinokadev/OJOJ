@@ -23,8 +23,8 @@
         {% if p.my == 'solved' %}<span class="tag tag-ac">해결</span>{% elif p.my == 'tried' %}<span class="tag tag-wa">시도</span>{% endif %}
       </td>
       <td class="muted">{{ p.source }}</td>
-      <td class="num"><a href="/status?problem_id={{ p.id }}&result=AC">{{ p.solved_users }}</a></td>
-      <td class="num"><a href="/status?problem_id={{ p.id }}">{{ p.submit_count }}</a></td>
+      <td class="num"><a href="/submissions?problem_id={{ p.id }}&result=AC">{{ p.solved_users }}</a></td>
+      <td class="num"><a href="/submissions?problem_id={{ p.id }}">{{ p.submit_count }}</a></td>
       <td class="num">{{ p.ratio }}</td>
     </tr>
   {% else %}

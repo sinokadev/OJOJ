@@ -19,7 +19,8 @@
   <div class="container nav">
     <a class="brand" href="/">{{ site_name }}</a>
     <a href="/problems">문제</a>
-    <a href="/status">채점 현황</a>
+    <a href="/submissions">채점 현황</a>
+    <a href="/status">상태</a>
     {% if user and user.is_admin %}<a href="/admin">관리</a>{% endif %}
     <span class="spacer"></span>
     {% if user %}

@@ -313,6 +313,7 @@ async def update_judging(hostname: str, judgingid: int, request: Request, conn: 
     output_compile = _b64decode(form.get("output_compile"))
     with transaction(conn):
         j, _ = _resolve_judging(conn, hostname, judgingid)
+        conn.execute("UPDATE judgehosts SET polltime = ? WHERE hostname = ?", (now(), hostname))
         jid = j["id"]
         if compile_success is not None:
             ok = 1 if compile_success in ("1", "true") else 0
@@ -352,6 +353,7 @@ async def add_judging_run(hostname: str, judgingid: int, request: Request, conn:
 
     with transaction(conn):
         j, default_tcid = _resolve_judging(conn, hostname, judgingid)
+        conn.execute("UPDATE judgehosts SET polltime = ? WHERE hostname = ?", (now(), hostname))
         jid = j["id"]
         if not j["valid"] or j["ended_at"] is not None:
             # Judging was invalidated (rejudge) or already decided: ignore further runs.

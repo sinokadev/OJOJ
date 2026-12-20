@@ -5,7 +5,7 @@
   <h1>{{ p.id }}번 · {{ p.title }} {% if not p.is_public %}<span class="tag">비공개</span>{% endif %}</h1>
   <div class="actions">
     <a class="btn btn-primary" href="/problems/{{ p.id }}/submit">제출</a>
-    <a class="btn" href="/status?problem_id={{ p.id }}">채점 현황</a>
+    <a class="btn" href="/submissions?problem_id={{ p.id }}">채점 현황</a>
     {% if user and user.is_admin %}
       <a class="btn" href="/admin/problems/{{ p.id }}/edit">수정</a>
       <a class="btn" href="/admin/problems/{{ p.id }}/testcases">테스트케이스</a>

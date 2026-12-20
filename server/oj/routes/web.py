@@ -6,7 +6,7 @@ import hashlib
 import math
 import re
 import sqlite3
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from urllib.parse import urlencode
 
 from fastapi import APIRouter, Depends, Form, HTTPException, Request
@@ -31,6 +31,7 @@ from ..templating import render
 router = APIRouter(dependencies=[Depends(verify_csrf)])
 PAGE_SIZE = 50
 STATUS_PAGE_SIZE = 20
+JUDGEHOST_ONLINE_SECONDS = 60
 
 
 def judging_progress(conn: sqlite3.Connection, submission_ids: list[int]) -> dict[int, int]:
@@ -185,15 +186,51 @@ def submit(request: Request, problem_id: int, language: str = Form(...), source:
         (problem_id, user["id"], language, source, len(source.encode("utf-8")), now()),
     )
     request.session["last_language"] = language
-    return RedirectResponse(f"/status?user={user['username']}", status_code=303)
+    return RedirectResponse(f"/submissions?user={user['username']}", status_code=303)
 
 
 # --------------------------------------------------------------------------- status
 
 
 @router.get("/status")
-def status(request: Request, page: int = 1, problem_id: str = "", user: str = "", language: str = "",
-           result: str = "", conn: sqlite3.Connection = Depends(get_db)):
+def site_status(request: Request, conn: sqlite3.Connection = Depends(get_db)):
+    me = current_user(request, conn)
+    is_admin = bool(me and me["is_admin"])
+    cutoff = (datetime.now(config.get_tz()) - timedelta(seconds=JUDGEHOST_ONLINE_SECONDS)).strftime("%Y-%m-%d %H:%M:%S")
+    available_judges = conn.execute(
+        "SELECT COUNT(*) FROM judgehosts WHERE active = 1 AND polltime IS NOT NULL AND polltime >= ?",
+        (cutoff,),
+    ).fetchone()[0]
+    total_judges = conn.execute("SELECT COUNT(*) FROM judgehosts").fetchone()[0]
+
+    if is_admin:
+        problem_count = conn.execute("SELECT COUNT(*) FROM problems").fetchone()[0]
+        submission_count = conn.execute("SELECT COUNT(*) FROM submissions").fetchone()[0]
+    else:
+        problem_count = conn.execute("SELECT COUNT(*) FROM problems WHERE is_public = 1").fetchone()[0]
+        submission_count = conn.execute(
+            "SELECT COUNT(*) FROM submissions s JOIN problems p ON p.id = s.problem_id WHERE p.is_public = 1"
+        ).fetchone()[0]
+
+    user_count = conn.execute("SELECT COUNT(*) FROM users").fetchone()[0]
+
+    stats = {
+        "available_judges": available_judges,
+        "total_judges": total_judges,
+        "problem_count": problem_count,
+        "submission_count": submission_count,
+        "user_count": user_count,
+        "online_window_sec": JUDGEHOST_ONLINE_SECONDS,
+    }
+    return render(request, conn, "status.html", stats=stats)
+
+
+# --------------------------------------------------------------------------- submissions
+
+
+@router.get("/submissions")
+def submission_list(request: Request, page: int = 1, problem_id: str = "", user: str = "", language: str = "",
+                    result: str = "", conn: sqlite3.Connection = Depends(get_db)):
     me = current_user(request, conn)
     where, params = [], []
     if not (me and me["is_admin"]):
@@ -223,11 +260,11 @@ def status(request: Request, page: int = 1, problem_id: str = "", user: str = ""
     subs = [dict(r, can_view=can_view_source(me, r), progress=progress.get(r["id"])) for r in rows]
     filters = {"problem_id": problem_id, "user": user, "language": language, "result": result}
     query = urlencode({k: v for k, v in filters.items() if v})
-    return render(request, conn, "status.html", subs=subs, pg=pg, filters=filters, query=query)
+    return render(request, conn, "submissions.html", subs=subs, pg=pg, filters=filters, query=query)
 
 
-@router.get("/status/poll")
-def status_poll(request: Request, ids: str = "", conn: sqlite3.Connection = Depends(get_db)):
+@router.get("/submissions/poll")
+def submissions_poll(request: Request, ids: str = "", conn: sqlite3.Connection = Depends(get_db)):
     id_list = [int(x) for x in re.findall(r"\d+", ids)][:100]
     if not id_list:
         return JSONResponse([])

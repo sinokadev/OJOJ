@@ -152,7 +152,7 @@ def rejudge_problem(request: Request, problem_id: int, conn: sqlite3.Connection 
     require_admin(request, conn)
     n = judging.rejudge_submissions(conn, "problem_id = ?", (problem_id,))
     flash(request, f"{problem_id}번 문제의 제출 {n}개를 재채점합니다.", "success")
-    return RedirectResponse(f"/status?problem_id={problem_id}", status_code=303)
+    return RedirectResponse(f"/submissions?problem_id={problem_id}", status_code=303)
 
 
 @router.post("/submissions/{submission_id}/rejudge")

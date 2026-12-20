@@ -8,7 +8,7 @@
       <h1>{{ profile.username }}</h1>
       {% if profile.is_admin %}<span class="tag tag-ac">관리자</span>{% endif %}
       <span class="spacer"></span>
-      <a class="btn small" href="/status?user={{ profile.username }}">제출 내역</a>
+      <a class="btn small" href="/submissions?user={{ profile.username }}">제출 내역</a>
       {% if is_me %}<a class="btn btn-primary small" href="/settings/profile">프로필 수정</a>{% endif %}
     </div>
     {% if profile.bio %}
@@ -118,7 +118,7 @@
     <tbody>
     {% for l in languages %}
       <tr>
-        <td><a href="/status?user={{ profile.username }}&language={{ l.id }}"><b>{{ l.name }}</b></a></td>
+        <td><a href="/submissions?user={{ profile.username }}&language={{ l.id }}"><b>{{ l.name }}</b></a></td>
         <td class="num">{{ l.total }}</td>
         <td class="num">{{ l.ac }}</td>
         <td class="num">{{ l.solved_problems }}</td>

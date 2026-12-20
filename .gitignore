@@ -9,3 +9,5 @@ judge/.cache/
 # Runtime data (DB, testcases, secrets)
 data/*
 !data/.gitkeep
+
+.env
