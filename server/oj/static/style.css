@@ -392,7 +392,6 @@ textarea:focus {
 .tag-wa { background: #ffebe9; border-color: #ff818266; color: #82071e; }
 .tag-spj { background: #ddf4ff; border-color: #54aeff66; color: #0550ae; }
 .tag-unofficial { background: #fff8c5; border-color: #d4a72c66; color: #7d4e00; }
-.tag-official { background: var(--surface); border-color: var(--border); color: var(--muted); }
 
 /* Filter tabs */
 .tabs {
