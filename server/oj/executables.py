@@ -92,7 +92,7 @@ SCRIPTS: dict[str, str] = {
     "compare": DEFAULT_COMPARE,
 }
 
-_PROBLEM_COMPARE_RE = re.compile(r"^compare_p(\d+)$")
+_PROBLEM_EXEC_RE = re.compile(r"^(?:compare|run)_p(\d+)$")
 _cache: dict[str, tuple[bytes, str]] = {}
 
 ExecutableFile = tuple[str, bytes, bool]  # (filename, content_bytes, is_executable)
@@ -100,6 +100,10 @@ ExecutableFile = tuple[str, bytes, bool]  # (filename, content_bytes, is_executa
 
 def problem_compare_id(problem_id: int) -> str:
     return f"compare_p{int(problem_id)}"
+
+
+def problem_run_id(problem_id: int) -> str:
+    return f"run_p{int(problem_id)}"
 
 
 def _normalize_script(code: str, default_shebang: str) -> bytes:
@@ -179,7 +183,7 @@ def get_files(exec_id: str, conn: sqlite3.Connection | None = None) -> list[Exec
     if exec_id in SCRIPTS:
         return [("run", SCRIPTS[exec_id].encode("utf-8"), True)]
 
-    m = _PROBLEM_COMPARE_RE.match(exec_id)
+    m = _PROBLEM_EXEC_RE.match(exec_id)
     if not m:
         return None
     pid = int(m.group(1))

@@ -8,6 +8,7 @@ import os
 import shutil
 import signal
 import subprocess
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -133,6 +134,130 @@ class Sandbox:
         text = meta.read_text()
         meta.unlink(missing_ok=True)
         return parse_meta(text)
+
+    def run_interactive(
+        self,
+        argv: list[str],
+        interactor_argv: list[str],
+        workdir: Path,
+        limits: Limits,
+        stderr: Path | None = None,
+        interactor_timeout: float = 30.0,
+        env: dict[str, str] | None = None,
+        drop_privileges: bool = True,
+    ) -> tuple[RunResult, int, bool, bytes]:
+        """Run submission under runguard connected via bidirectional pipes to an interactor.
+
+        Returns (run_result, interactor_exitcode, interactor_exited_first, interactor_stderr).
+        """
+        meta = workdir / f".meta-int-{os.getpid()}-{id(argv)}"
+        cmd = [str(self.runguard), "-d", str(workdir), "-M", str(meta), "-i", "-", "-o", "-"]
+        if limits.cpu_seconds > 0:
+            cmd += ["-t", f"{limits.cpu_seconds:.3f}"]
+        if limits.wall_seconds > 0:
+            cmd += ["-w", f"{limits.wall_seconds:.3f}"]
+        if limits.memory_bytes > 0:
+            cmd += ["-m", str(int(limits.memory_bytes))]
+        if limits.stack_bytes > 0:
+            cmd += ["-s", str(int(limits.stack_bytes))]
+        if limits.fsize_bytes > 0:
+            cmd += ["-f", str(int(limits.fsize_bytes))]
+        if drop_privileges and self.run_uid is not None:
+            if self.run_gid is not None:
+                cmd += ["-g", str(self.run_gid)]
+            cmd += ["-u", str(self.run_uid)]
+            cmd += ["-p", str(limits.nproc or 64)]
+        if stderr:
+            cmd += ["-e", str(stderr)]
+        cmd += ["--", *argv]
+
+        run_env = {
+            "PATH": "/usr/local/bin:/usr/bin:/bin",
+            "LANG": "C.UTF-8",
+            "LC_ALL": "C.UTF-8",
+            "HOME": str(workdir),
+            "TMPDIR": str(workdir),
+            "PYTHONIOENCODING": "utf-8",
+            "PYTHONDONTWRITEBYTECODE": "1",
+        }
+        if env:
+            run_env.update(env)
+
+        to_sub_r, to_sub_w = os.pipe()
+        to_val_r, to_val_w = os.pipe()
+        sub_proc: subprocess.Popen | None = None
+        val_proc: subprocess.Popen | None = None
+        val_err_path = workdir / f".val-err-{os.getpid()}-{id(argv)}"
+        val_err_f = open(val_err_path, "wb")
+        try:
+            sub_proc = subprocess.Popen(
+                cmd,
+                stdin=to_sub_r,
+                stdout=to_val_w,
+                stderr=subprocess.PIPE,
+                env=run_env,
+                close_fds=True,
+            )
+            val_proc = subprocess.Popen(
+                interactor_argv,
+                stdin=to_val_r,
+                stdout=to_sub_w,
+                stderr=val_err_f,
+                close_fds=True,
+            )
+            # Parent must close all pipe ends so EOF propagates cleanly between child processes
+            for fd in (to_sub_r, to_sub_w, to_val_r, to_val_w):
+                os.close(fd)
+            to_sub_r = to_sub_w = to_val_r = to_val_w = -1
+
+            deadline = time.monotonic() + max(interactor_timeout, (limits.wall_seconds or 10.0) + 10.0)
+            val_exited_first = False
+            sub_rc: int | None = None
+            val_rc: int | None = None
+
+            while sub_rc is None or val_rc is None:
+                if sub_rc is None:
+                    sub_rc = sub_proc.poll()
+                if val_rc is None:
+                    val_rc = val_proc.poll()
+                    if val_rc is not None and sub_rc is None:
+                        val_exited_first = True
+                if sub_rc is not None and val_rc is not None:
+                    break
+                if time.monotonic() > deadline:
+                    if sub_rc is None:
+                        sub_proc.kill()
+                    if val_rc is None:
+                        val_proc.kill()
+                    raise SandboxError("interactive judging timed out")
+                time.sleep(0.01)
+
+            rg_stderr = sub_proc.stderr.read().decode("utf-8", "replace") if sub_proc.stderr else ""
+            if sub_rc != 0 or not meta.exists():
+                raise SandboxError(f"runguard failed (rc={sub_rc}): {rg_stderr.strip()}")
+            text = meta.read_text()
+            val_err_f.close()
+            val_err_bytes = val_err_path.read_bytes() if val_err_path.exists() else b""
+            return parse_meta(text), val_rc, val_exited_first, val_err_bytes
+        finally:
+            for fd in (to_sub_r, to_sub_w, to_val_r, to_val_w):
+                if fd >= 0:
+                    try:
+                        os.close(fd)
+                    except OSError:
+                        pass
+            try:
+                val_err_f.close()
+            except OSError:
+                pass
+            if sub_proc is not None and sub_proc.poll() is None:
+                sub_proc.kill()
+                sub_proc.wait()
+            if val_proc is not None and val_proc.poll() is None:
+                val_proc.kill()
+                val_proc.wait()
+            meta.unlink(missing_ok=True)
+            val_err_path.unlink(missing_ok=True)
 
 
 def parse_meta(text: str) -> RunResult:

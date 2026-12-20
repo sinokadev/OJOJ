@@ -109,7 +109,7 @@ def assign_next(conn: sqlite3.Connection, hostname: str) -> dict | None:
             return None
         sub = conn.execute(
             "SELECT s.*, p.time_limit_ms, p.memory_limit_mb, p.is_special_judge,"
-            " p.pass_limit, p.validator_code, p.validator_files_json"
+            " p.is_interactive, p.pass_limit, p.validator_code, p.validator_files_json"
             " FROM submissions s"
             " JOIN problems p ON p.id = s.problem_id"
             " WHERE s.result = 'PD' ORDER BY s.id LIMIT 1"
@@ -146,7 +146,9 @@ def assign_next(conn: sqlite3.Connection, hostname: str) -> dict | None:
         sub["is_special_judge"]
         and ((sub["validator_code"] or "").strip() or (sub["validator_files_json"] or "").strip())
     )
-    compare_id = executables.problem_compare_id(sub["problem_id"]) if use_spj else "compare"
+    is_interactive = bool(use_spj and sub["is_interactive"])
+    run_id = executables.problem_run_id(sub["problem_id"]) if is_interactive else "run"
+    compare_id = "compare" if is_interactive else (executables.problem_compare_id(sub["problem_id"]) if use_spj else "compare")
     pass_limit = max(1, int(sub["pass_limit"] or 1)) if use_spj else 1
     return {
         "submitid": sub["id"],
@@ -163,13 +165,13 @@ def assign_next(conn: sqlite3.Connection, hostname: str) -> dict | None:
         "memlimit": sub["memory_limit_mb"] * 1024,
         "outputlimit": config.DEFAULT_OUTPUT_LIMIT_KB,
         "pass_limit": pass_limit,
-        "run": "run",
+        "run": run_id,
         "compare": compare_id,
         "compare_args": "",
         "compile_script": sub["language"],
-        "combined_run_compare": False,
+        "combined_run_compare": is_interactive,
         "compare_md5sum": executables.get_md5(compare_id, conn=conn),
-        "run_md5sum": executables.get_md5("run"),
+        "run_md5sum": executables.get_md5(run_id, conn=conn),
         "compile_script_md5sum": executables.get_md5(sub["language"]),
         "judgingid": judging_id,
         "testcases": {

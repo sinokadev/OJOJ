@@ -61,6 +61,10 @@
         <label>패스 수 제한 <span class="muted small">(1=단일, 2 이상=멀티패스)</span>
           <input type="number" name="pass_limit" min="1" max="100" value="{{ p.pass_limit or 1 }}">
         </label>
+        <label class="check">
+          <input type="checkbox" name="is_interactive" value="1" {% if p.is_interactive %}checked{% endif %}>
+          인터랙티브 (양방향 통신)
+        </label>
         <label>Validator 파일 업로드 <span class="muted small">(.py / .cpp / .sh / output_validator .zip)</span>
           <input type="file" name="validator_file" accept=".py,.cpp,.cc,.cxx,.sh,.zip">
         </label>
@@ -77,7 +81,7 @@
         DOMjudge <code>output_validator</code> 규약을 따릅니다:
         인자 <code>&lt;in&gt; &lt;ans&gt; &lt;feedbackdir&gt;</code>, 표준 입력(<code>stdin</code>)으로 제출 출력이 전달되며,
         종료 코드 <code>42</code>는 정답(AC), <code>43</code>은 오답(WA)입니다.
-        저장 즉시 DOMjudge judgehost(<code>compare_p{{ p.id or 'ID' }}</code>)에 반영됩니다.
+        인터랙티브를 선택하면 DOMjudge <code>runpipe</code>로 제출 프로그램과 양방향(<code>stdin</code>/<code>stdout</code>) 통신합니다.
       </p>
     </div>
   </fieldset>

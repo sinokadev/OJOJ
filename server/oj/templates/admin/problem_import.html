@@ -86,6 +86,7 @@
       <td>
         {{ item.title }}
         {% if item.is_special_judge %}<span class="tag tag-spj">스페셜 저지</span>{% endif %}
+        {% if item.is_interactive %}<span class="tag tag-spj">인터랙티브</span>{% endif %}
         {% if item.pass_limit and item.pass_limit > 1 %}<span class="tag tag-spj">멀티패스 ({{ item.pass_limit }}패스)</span>{% endif %}
       </td>
       <td class="muted small">{{ item.source or '-' }}</td>

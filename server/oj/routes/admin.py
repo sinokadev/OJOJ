@@ -107,6 +107,7 @@ async def _problem_form_values(form, existing: sqlite3.Row | None = None) -> tup
     category = (form.get("category") or "OFFICIAL").strip().upper()
     values["category"] = category if category in config.PROBLEM_CATEGORIES else "OFFICIAL"
     values["is_special_judge"] = 1 if str(form.get("is_special_judge") or "0") in ("1", "true", "on") else 0
+    values["is_interactive"] = 1 if (values["is_special_judge"] and form.get("is_interactive")) else 0
     vlang = (form.get("validator_lang") or "python3").strip()
     values["validator_lang"] = vlang if vlang in config.VALIDATOR_LANGS else "python3"
     values["validator_code"] = (form.get("validator_code") or "").replace("\r\n", "\n").replace("\r", "\n")
@@ -369,7 +370,7 @@ def new_problem_form(request: Request, conn: sqlite3.Connection = Depends(get_db
     p = {
         "id": "", "title": "", "source": "", "description": "", "input_spec": "", "output_spec": "",
         "hint": "", "time_limit_ms": 1000, "memory_limit_mb": 256, "is_public": 1,
-        "category": "OFFICIAL", "is_special_judge": 0, "pass_limit": 1,
+        "category": "OFFICIAL", "is_special_judge": 0, "is_interactive": 0, "pass_limit": 1,
         "validator_lang": "python3", "validator_code": "", "validator_filename": "",
     }
     return render(request, conn, "admin/problem_form.html", p=p, is_new=True,
@@ -390,13 +391,14 @@ async def create_problem(request: Request, conn: sqlite3.Connection = Depends(ge
             ts = now()
             conn.execute(
                 "INSERT INTO problems (id, title, source, description, input_spec, output_spec, hint,"
-                " time_limit_ms, memory_limit_mb, is_public, category, is_special_judge, pass_limit,"
+                " time_limit_ms, memory_limit_mb, is_public, category, is_special_judge, is_interactive, pass_limit,"
                 " validator_lang, validator_code, validator_filename, created_at, updated_at)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (pid, values["title"], values["source"], values["description"], values["input_spec"],
                  values["output_spec"], values["hint"], values["time_limit_ms"], values["memory_limit_mb"],
-                 values["is_public"], values["category"], values["is_special_judge"], values["pass_limit"],
-                 values["validator_lang"], values["validator_code"], values["validator_filename"], ts, ts),
+                 values["is_public"], values["category"], values["is_special_judge"], values["is_interactive"],
+                 values["pass_limit"], values["validator_lang"], values["validator_code"],
+                 values["validator_filename"], ts, ts),
             )
     if error:
         flash(request, error, "error")
@@ -426,12 +428,13 @@ async def edit_problem(request: Request, problem_id: int, conn: sqlite3.Connecti
         return render(request, conn, "admin/problem_form.html", p=values, is_new=False)
     conn.execute(
         "UPDATE problems SET title=?, source=?, description=?, input_spec=?, output_spec=?, hint=?,"
-        " time_limit_ms=?, memory_limit_mb=?, is_public=?, category=?, is_special_judge=?, pass_limit=?,"
+        " time_limit_ms=?, memory_limit_mb=?, is_public=?, category=?, is_special_judge=?, is_interactive=?, pass_limit=?,"
         " validator_lang=?, validator_code=?, validator_filename=?, validator_files_json=?, updated_at=? WHERE id=?",
         (values["title"], values["source"], values["description"], values["input_spec"], values["output_spec"],
          values["hint"], values["time_limit_ms"], values["memory_limit_mb"], values["is_public"],
-         values["category"], values["is_special_judge"], values["pass_limit"], values["validator_lang"],
-         values["validator_code"], values["validator_filename"], values["validator_files_json"], now(), problem_id),
+         values["category"], values["is_special_judge"], values["is_interactive"], values["pass_limit"],
+         values["validator_lang"], values["validator_code"], values["validator_filename"],
+         values["validator_files_json"], now(), problem_id),
     )
     flash(request, "저장되었습니다.", "success")
     return RedirectResponse(f"/admin/problems/{problem_id}/edit", status_code=303)

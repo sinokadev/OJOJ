@@ -613,7 +613,21 @@ class PartialFailureAndRollbackTests(_TempDBTestCase):
         self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM problems").fetchone()[0], 0)
         self.assertEqual(list(config.TESTCASE_DIR.iterdir()), [])
 
-    def test_icpc_2023_type_interactive_rejected_and_multipass_supported(self) -> None:
+    def test_icpc_2023_interactive_and_multipass_supported(self) -> None:
+        inter_files: dict[str, bytes | str] = {
+            "problem.yaml": "name: Guess Number\ntype: interactive\n",
+            "statement/problem.md": "# Guess Number\n\nGuess the secret.\n",
+            "output_validator/interactor.py": "#!/usr/bin/env python3\nimport sys\nsys.exit(42)\n",
+            "data/sample/1.in": "42\n",
+            "data/sample/1.interaction": "<1 100\n>? 42\n<=\n",
+            "data/secret/1.in": "77\n",
+        }
+        inter_mp_files = _basic_problem_files(
+            yaml_text="name: InterMP\ntype: interactive multi-pass\nlimits:\n  validation_passes: 2\n",
+            extra={
+                "output_validator/interactor.py": "#!/usr/bin/env python3\nimport sys\nsys.exit(42)\n",
+            },
+        )
         mp_files = _basic_problem_files(
             yaml_text="name: MultiPass\ntype: multi-pass\nlimits:\n  validation_passes: 3\n",
             extra={
@@ -623,58 +637,104 @@ class PartialFailureAndRollbackTests(_TempDBTestCase):
         )
         raw_zip = _make_zip(
             {
-                "problems.yaml": "- id: inter\n  label: A\n- id: mp\n  label: B\n- id: mp_noval\n  label: C\n",
-                **_prefixed("inter", _basic_problem_files(yaml_text="name: Inter\ntype: pass-fail interactive\n")),
+                "problems.yaml": (
+                    "- id: inter\n  label: A\n"
+                    "- id: inter_mp\n  label: B\n"
+                    "- id: mp\n  label: C\n"
+                    "- id: inter_noval\n  label: D\n"
+                    "- id: mp_noval\n  label: E\n"
+                ),
+                **_prefixed("inter", inter_files),
+                **_prefixed("inter_mp", inter_mp_files),
                 **_prefixed("mp", mp_files),
+                **_prefixed("inter_noval", _basic_problem_files(yaml_text="name: NoValInter\ntype: interactive\n")),
                 **_prefixed("mp_noval", _basic_problem_files(yaml_text="name: NoValMP\ntype: multi-pass\n")),
             }
         )
         res = problem_package.import_contest_package(self.conn, raw_zip)
-        self.assertEqual(len(res["imported"]), 1)
-        self.assertEqual(res["imported"][0]["id"], "mp")
-        self.assertEqual(res["imported"][0]["pass_limit"], 3)
-        self.assertTrue(res["imported"][0]["is_special_judge"])
-        self.assertEqual(len(res["failed"]), 2)
-        self.assertEqual(res["failed"][0]["id"], "inter")
+        self.assertEqual([x["id"] for x in res["imported"]], ["inter", "inter_mp", "mp"])
+        self.assertEqual([x["id"] for x in res["failed"]], ["inter_noval", "mp_noval"])
         self.assertEqual(res["failed"][0]["stage"], "스페셜 저지 파싱")
-        self.assertEqual(res["failed"][1]["id"], "mp_noval")
         self.assertEqual(res["failed"][1]["stage"], "스페셜 저지 파싱")
 
-        pid = res["imported"][0]["problem_id"]
-        row = self.conn.execute("SELECT pass_limit, hint FROM problems WHERE id = ?", (pid,)).fetchone()
-        self.assertEqual(row["pass_limit"], 3)
-        self.assertIn("Pass 1", row["hint"])
-        self.assertIn("Pass 2", row["hint"])
+        # 1) Interactive problem (with .in-only testcases and .interaction hint)
+        inter_pid = res["imported"][0]["problem_id"]
+        self.assertTrue(res["imported"][0]["is_interactive"])
+        self.assertEqual(res["imported"][0]["pass_limit"], 1)
+        self.assertEqual(res["imported"][0]["sample_count"], 1)
+        self.assertEqual(res["imported"][0]["secret_count"], 1)
+        inter_row = self.conn.execute("SELECT is_interactive, pass_limit, hint FROM problems WHERE id = ?", (inter_pid,)).fetchone()
+        self.assertEqual(inter_row["is_interactive"], 1)
+        self.assertEqual(inter_row["pass_limit"], 1)
+        self.assertIn("[채점기 → 제출] 1 100", inter_row["hint"])
+        self.assertIn("[제출 → 채점기] ? 42", inter_row["hint"])
 
-        # Verify judging.assign_next and judgehost_api.fetch_work emit pass_limit=3
+        # 2) Interactive multi-pass problem
+        imp_pid = res["imported"][1]["problem_id"]
+        self.assertTrue(res["imported"][1]["is_interactive"])
+        self.assertEqual(res["imported"][1]["pass_limit"], 2)
+
+        # 3) Multi-pass problem
+        mp_pid = res["imported"][2]["problem_id"]
+        self.assertFalse(res["imported"][2]["is_interactive"])
+        self.assertEqual(res["imported"][2]["pass_limit"], 3)
+        mp_row = self.conn.execute("SELECT pass_limit, hint FROM problems WHERE id = ?", (mp_pid,)).fetchone()
+        self.assertEqual(mp_row["pass_limit"], 3)
+        self.assertIn("Pass 1", mp_row["hint"])
+        self.assertIn("Pass 2", mp_row["hint"])
+
+        # Verify judgehost_api.fetch_work emits combined_run_compare=True & run_p{id} for interactive,
+        # and pass_limit=3 & compare_p{id} for multi-pass
         self.conn.execute(
             "INSERT INTO users (username, password_hash, is_admin, created_at) VALUES (?, ?, 0, ?)",
             ("alice", "x", db.now()),
         )
         uid = self.conn.execute("SELECT id FROM users WHERE username = 'alice'").fetchone()["id"]
-        self.conn.execute(
-            "INSERT INTO submissions (problem_id, user_id, language, source, code_length, result, submitted_at)"
-            " VALUES (?, ?, 'python3', 'print(1)', 8, 'PD', ?)",
-            (pid, uid, db.now()),
-        )
-        req = Request(
-            {
-                "type": "http",
-                "asgi": {"version": "3.0"},
-                "http_version": "1.1",
-                "method": "POST",
-                "scheme": "http",
-                "path": "/api/v4/judgehosts/fetch-work",
-                "raw_path": b"/api/v4/judgehosts/fetch-work",
-                "query_string": b"hostname=jh-test",
-                "headers": [],
-            }
-        )
-        tasks = asyncio.run(jh_routes.fetch_work(req, self.conn))
-        self.assertEqual(len(tasks), 2)
-        run_cfg = json.loads(tasks[0]["run_config"])
-        self.assertEqual(run_cfg["pass_limit"], 3)
-        self.assertEqual(tasks[0]["compare_script_id"], f"compare_p{pid}")
+        for pid in (inter_pid, imp_pid, mp_pid):
+            self.conn.execute(
+                "INSERT INTO submissions (problem_id, user_id, language, source, code_length, result, submitted_at)"
+                " VALUES (?, ?, 'python3', 'print(1)', 8, 'PD', ?)",
+                (pid, uid, db.now()),
+            )
+
+        def _fetch():
+            req = Request(
+                {
+                    "type": "http",
+                    "asgi": {"version": "3.0"},
+                    "http_version": "1.1",
+                    "method": "POST",
+                    "scheme": "http",
+                    "path": "/api/v4/judgehosts/fetch-work",
+                    "raw_path": b"/api/v4/judgehosts/fetch-work",
+                    "query_string": b"hostname=jh-test",
+                    "headers": [],
+                }
+            )
+            return asyncio.run(jh_routes.fetch_work(req, self.conn))
+
+        # Interactive task
+        t_inter = _fetch()
+        self.assertEqual(len(t_inter), 2)
+        self.assertEqual(t_inter[0]["run_script_id"], f"run_p{inter_pid}")
+        self.assertIsNone(t_inter[0]["compare_script_id"])
+        self.assertTrue(json.loads(t_inter[0]["run_config"])["combined_run_compare"])
+        self.assertTrue(json.loads(t_inter[0]["compare_config"])["combined_run_compare"])
+        self.assertIsNotNone(json.loads(t_inter[0]["run_config"])["hash"])
+        self.assertIsNotNone(executables.get_files(f"run_p{inter_pid}", conn=self.conn))
+
+        # Interactive multi-pass task
+        t_imp = _fetch()
+        self.assertEqual(t_imp[0]["run_script_id"], f"run_p{imp_pid}")
+        self.assertEqual(json.loads(t_imp[0]["run_config"])["pass_limit"], 2)
+        self.assertTrue(json.loads(t_imp[0]["compare_config"])["combined_run_compare"])
+
+        # Multi-pass task
+        t_mp = _fetch()
+        self.assertEqual(t_mp[0]["run_script_id"], "run")
+        self.assertEqual(t_mp[0]["compare_script_id"], f"compare_p{mp_pid}")
+        self.assertEqual(json.loads(t_mp[0]["run_config"])["pass_limit"], 3)
+        self.assertFalse(json.loads(t_mp[0]["compare_config"])["combined_run_compare"])
 
     def test_bapctools_nwerc_latex_macros_images_samples_and_assets_route(self) -> None:
         tex = (
@@ -877,7 +937,7 @@ class AdminImportRouteTests(_TempDBTestCase):
         self.assertEqual(resp_html.status_code, 200)
         html = resp_html.body.decode("utf-8")
         self.assertIn("NWERC 2025 (A) (CC BY-SA)", html)
-        self.assertIn("interactive", html)
+        self.assertIn("validator", html)
 
     def test_route_single_problem_with_source_override_redirects(self) -> None:
         raw_zip = _make_zip(_basic_problem_files(yaml_text="name: Single Prob\n"))

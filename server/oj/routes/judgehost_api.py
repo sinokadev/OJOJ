@@ -205,10 +205,13 @@ async def fetch_work(request: Request, conn: sqlite3.Connection = Depends(get_db
 
     try:
         lang = config.LANGUAGES[job["langid"]]
+        combined = bool(job.get("combined_run_compare"))
         compile_hash = executables.get_immutable_hash(job["compile_script"])
-        run_hash = executables.get_immutable_hash(job["run"])
-        compare_hash = executables.get_immutable_hash(job["compare"], conn=conn)
-        if not compare_hash:
+        run_hash = executables.get_immutable_hash(job["run"], conn=conn)
+        if not run_hash:
+            raise RuntimeError(f"run executable '{job['run']}' not found")
+        compare_hash = None if combined else executables.get_immutable_hash(job["compare"], conn=conn)
+        if not combined and not compare_hash:
             raise RuntimeError(f"compare executable '{job['compare']}' not found")
         compile_cfg = json.dumps({
             "script_timelimit": JUDGEHOST_CONFIG["script_timelimit"],
@@ -227,6 +230,7 @@ async def fetch_work(request: Request, conn: sqlite3.Connection = Depends(get_db
             "overshoot": 0,
             "entry_point": None,
             "pass_limit": pass_limit if pass_limit > 1 else None,
+            "combined_run_compare": combined,
             "hash": run_hash,
         })
         compare_cfg = json.dumps({
@@ -236,7 +240,7 @@ async def fetch_work(request: Request, conn: sqlite3.Connection = Depends(get_db
             "memory_limit": JUDGEHOST_CONFIG["script_memory_limit"],
             "output_limit": JUDGEHOST_CONFIG["output_storage_limit"],
             "compare_args": "",
-            "combined_run_compare": False,
+            "combined_run_compare": combined,
             "hash": compare_hash,
         })
 
@@ -258,7 +262,7 @@ async def fetch_work(request: Request, conn: sqlite3.Connection = Depends(get_db
                     "contestid": str(job["cid"]),
                     "compile_script_id": job["compile_script"],
                     "run_script_id": job["run"],
-                    "compare_script_id": job["compare"],
+                    "compare_script_id": None if combined else job["compare"],
                     "compile_config": compile_cfg,
                     "run_config": run_cfg,
                     "compare_config": compare_cfg,
@@ -266,11 +270,13 @@ async def fetch_work(request: Request, conn: sqlite3.Connection = Depends(get_db
                     "testcase_hash": f"{tc['md5sum_input']}_{tc['md5sum_output']}",
                 })
         log.info(
-            "assigned s%s (p%s, %s, compare=%s, passes=%d, %d tc) -> %s (j%s)",
+            "assigned s%s (p%s, %s, run=%s, compare=%s, interactive=%d, passes=%d, %d tc) -> %s (j%s)",
             job["submitid"],
             job["probid"],
             job["langid"],
-            job["compare"],
+            job["run"],
+            "-" if combined else job["compare"],
+            1 if combined else 0,
             pass_limit,
             len(tasks),
             hostname,

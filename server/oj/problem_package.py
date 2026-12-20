@@ -172,6 +172,7 @@ class ParsedPackage:
     time_limit_ms: int
     memory_limit_mb: int
     is_special_judge: bool = False
+    is_interactive: bool = False
     pass_limit: int = 1
     validator_lang: str = "python3"
     validator_code: str = ""
@@ -2560,9 +2561,7 @@ def _parse_package_files(
     else:
         type_tokens = set(str(type_raw or "").strip().lower().split())
 
-    if "interactive" in validation_tokens or "interactive" in type_tokens:
-        raise PackageImportError("스페셜 저지 파싱", "interactive(양방향) 채점 패키지는 아직 지원하지 않습니다.")
-
+    is_interactive = "interactive" in validation_tokens or "interactive" in type_tokens
     is_multipass = bool({"multi-pass", "multipass"} & (validation_tokens | type_tokens))
     raw_passes = (
         limits.get("validation_passes")
@@ -2584,11 +2583,16 @@ def _parse_package_files(
     else:
         pass_limit = 1
 
-    wants_custom = ("custom" in validation_tokens) or bool(ini_meta.get("special_compare")) or (pass_limit > 1)
+    wants_custom = (
+        ("custom" in validation_tokens)
+        or bool(ini_meta.get("special_compare"))
+        or is_interactive
+        or (pass_limit > 1)
+    )
     is_spj, val_lang, val_code, val_filename, val_files_json = _parse_output_validators(raw_files, wants_custom)
 
-    # For multi-pass problems with data/sample/*.interaction, include pass-by-pass sample preview in hint
-    if pass_limit > 1:
+    # For interactive / multi-pass problems with data/sample/*.interaction, include sample preview in hint
+    if is_interactive or pass_limit > 1:
         inter_files = sorted(
             (p for p in raw_files if p.startswith("data/sample/") and p.lower().endswith(".interaction")),
             key=_natural_key,
@@ -2601,15 +2605,29 @@ def _parse_package_files(
             passes = [chunk.strip() for chunk in re.split(r"(?m)^---\s*$", raw_inter) if chunk.strip()]
             if not passes:
                 continue
-            sec_lines = [f"### 멀티패스 예제 {idx_i} 진행 예시"]
-            for p_idx, chunk in enumerate(passes, 1):
-                in_lines = [ln[1:] for ln in chunk.splitlines() if ln.startswith("<")]
-                out_lines = [ln[1:] for ln in chunk.splitlines() if ln.startswith(">")]
-                sec_lines.append(f"**Pass {p_idx}**")
-                if in_lines:
-                    sec_lines.append("입력:\n```\n" + "\n".join(in_lines) + "\n```")
-                if out_lines:
-                    sec_lines.append("출력:\n```\n" + "\n".join(out_lines) + "\n```")
+            kind_label = "인터랙티브" if is_interactive else "멀티패스"
+            sec_lines = [f"### {kind_label} 예제 {idx_i} 진행 예시"]
+            if is_interactive:
+                for p_idx, chunk in enumerate(passes, 1):
+                    if len(passes) > 1 or pass_limit > 1:
+                        sec_lines.append(f"**Pass {p_idx}**")
+                    transcript: list[str] = []
+                    for ln in chunk.splitlines():
+                        if ln.startswith("<"):
+                            transcript.append(f"[채점기 → 제출] {ln[1:]}")
+                        elif ln.startswith(">"):
+                            transcript.append(f"[제출 → 채점기] {ln[1:]}")
+                    if transcript:
+                        sec_lines.append("```\n" + "\n".join(transcript) + "\n```")
+            else:
+                for p_idx, chunk in enumerate(passes, 1):
+                    in_lines = [ln[1:] for ln in chunk.splitlines() if ln.startswith("<")]
+                    out_lines = [ln[1:] for ln in chunk.splitlines() if ln.startswith(">")]
+                    sec_lines.append(f"**Pass {p_idx}**")
+                    if in_lines:
+                        sec_lines.append("입력:\n```\n" + "\n".join(in_lines) + "\n```")
+                    if out_lines:
+                        sec_lines.append("출력:\n```\n" + "\n".join(out_lines) + "\n```")
             inter_blocks.append("\n\n".join(sec_lines))
         if inter_blocks:
             inter_md = "\n\n".join(inter_blocks)
@@ -2643,6 +2661,11 @@ def _parse_package_files(
                 parsed_tcs.append(
                     ParsedTestcase(name=f"{folder}{stem}", inp=ins[stem], out=outs[stem], is_sample=is_sample)
                 )
+            elif is_interactive and stem in ins:
+                # Interactive problems may omit .ans files (the interactor reads .in and judges dynamically)
+                parsed_tcs.append(
+                    ParsedTestcase(name=f"{folder}{stem}", inp=ins[stem], out=b"", is_sample=is_sample)
+                )
             else:
                 missing_ext = ".ans/.out" if stem in ins else ".in"
                 unmatched.append(f"{folder}{stem} ({missing_ext} 누락)")
@@ -2669,6 +2692,7 @@ def _parse_package_files(
         time_limit_ms=time_limit_ms,
         memory_limit_mb=memory_limit_mb,
         is_special_judge=is_spj,
+        is_interactive=is_interactive,
         pass_limit=pass_limit,
         validator_lang=val_lang,
         validator_code=val_code,
@@ -3028,10 +3052,10 @@ def _import_parsed_package(
             ts = now()
             conn.execute(
                 "INSERT INTO problems (id, title, source, description, input_spec, output_spec, hint,"
-                " time_limit_ms, memory_limit_mb, is_public, category, is_special_judge, pass_limit,"
+                " time_limit_ms, memory_limit_mb, is_public, category, is_special_judge, is_interactive, pass_limit,"
                 " validator_lang, validator_code, validator_filename, validator_files_json,"
                 " created_at, updated_at)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     pid,
                     pkg.title,
@@ -3045,6 +3069,7 @@ def _import_parsed_package(
                     1 if is_public else 0,
                     category,
                     1 if pkg.is_special_judge else 0,
+                    1 if pkg.is_interactive else 0,
                     pkg.pass_limit,
                     pkg.validator_lang,
                     pkg.validator_code,
@@ -3058,13 +3083,17 @@ def _import_parsed_package(
                 testcases.add_testcase(conn, pid, tc.inp, tc.out, is_sample=tc.is_sample)
 
             if pkg.is_special_judge:
-                compare_id = executables.problem_compare_id(pid)
-                if executables.get_files(compare_id, conn=conn) is None or not executables.get_immutable_hash(
-                    compare_id, conn=conn
+                exec_id = (
+                    executables.problem_run_id(pid)
+                    if pkg.is_interactive
+                    else executables.problem_compare_id(pid)
+                )
+                if executables.get_files(exec_id, conn=conn) is None or not executables.get_immutable_hash(
+                    exec_id, conn=conn
                 ):
                     raise PackageImportError(
                         "DB 저장 및 DOMjudge 동기화",
-                        f"DOMjudge compare executable({compare_id}) 동기화 검증에 실패했습니다.",
+                        f"DOMjudge executable({exec_id}) 동기화 검증에 실패했습니다.",
                     )
     except PackageImportError:
         if allocated_pid is not None:
@@ -3088,8 +3117,13 @@ def _import_parsed_package(
         "category": category,
         "is_public": is_public,
         "is_special_judge": pkg.is_special_judge,
+        "is_interactive": pkg.is_interactive,
         "pass_limit": pkg.pass_limit,
-        "compare_script_id": executables.problem_compare_id(allocated_pid) if pkg.is_special_judge else "compare",
+        "compare_script_id": (
+            executables.problem_run_id(allocated_pid)
+            if (pkg.is_special_judge and pkg.is_interactive)
+            else (executables.problem_compare_id(allocated_pid) if pkg.is_special_judge else "compare")
+        ),
         "sample_count": sample_count,
         "secret_count": secret_count,
         "warnings": list(pkg.warnings),

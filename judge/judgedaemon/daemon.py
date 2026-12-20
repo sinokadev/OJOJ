@@ -279,9 +279,13 @@ class JudgeDaemon:
         for p in workdir.iterdir():
             p.chmod(0o755 if p.is_file() and p.name == "main" else 0o644)
 
+        combined = bool(j.get("combined_run_compare"))
         compare_id = j.get("compare") or "compare"
         compare_run: Path | None = None
-        if compare_id != "compare":
+        if combined:
+            run_exec_id = j.get("run") or compare_id
+            compare_run = self.fetch_compare_executable(run_exec_id, j.get("run_md5sum") or "")
+        elif compare_id != "compare":
             compare_run = self.fetch_compare_executable(compare_id, j.get("compare_md5sum") or "")
         pass_limit = max(1, int(j.get("pass_limit") or 1)) if compare_run is not None else 1
 
@@ -312,44 +316,84 @@ class JudgeDaemon:
                 else:
                     feedbackdir.mkdir(parents=True, exist_ok=True)
 
-                res = self.sandbox.run(
-                    run_cmd,
-                    workdir,
-                    Limits(
-                        cpu_seconds=tl,
-                        wall_seconds=tl * 2 + 1,
-                        memory_bytes=memlimit_bytes + lang.as_slack_bytes,
-                        stack_bytes=memlimit_bytes,
-                        fsize_bytes=outputlimit_bytes + 1,
-                    ),
-                    stdin=cur_input,
-                    stdout=out,
-                    stderr=err,
-                )
-                last_res = res
-                max_cpu = max(max_cpu, res.cpu_time)
-                max_wall = max(max_wall, res.wall_time)
-                max_mem = max(max_mem, res.memory_bytes)
+                if combined:
+                    assert compare_run is not None
+                    res, val_rc, val_first, val_err = self.sandbox.run_interactive(
+                        run_cmd,
+                        [str(compare_run), str(cur_input), str(ans), str(feedbackdir)],
+                        workdir,
+                        Limits(
+                            cpu_seconds=tl,
+                            wall_seconds=(tl * 2 + 1) * 2,
+                            memory_bytes=memlimit_bytes + lang.as_slack_bytes,
+                            stack_bytes=memlimit_bytes,
+                            fsize_bytes=outputlimit_bytes + 1,
+                        ),
+                        stderr=err,
+                        interactor_timeout=max(self.config.compile_time_limit, (tl * 2 + 1) * 2 + 5),
+                    )
+                    last_res = res
+                    max_cpu = max(max_cpu, res.cpu_time)
+                    max_wall = max(max_wall, res.wall_time)
+                    max_mem = max(max_mem, res.memory_bytes)
 
-                classified = classify(res, memlimit_bytes, outputlimit_bytes, out, err)
-                diff = ""
-                if classified is None:
-                    if compare_run is not None:
-                        if not out.exists():
-                            out.write_bytes(b"")
-                        result, diff = self.run_custom_compare(
-                            compare_run, cur_input, ans, out, feedbackdir
-                        )
+                    judge_msg = feedbackdir / "judgemessage.txt"
+                    diff = _read_tail(judge_msg, 8192).decode("utf-8", "replace").strip() if judge_msg.exists() else ""
+
+                    if val_first and val_rc == 43:
+                        result = "wrong-answer"
+                        diff = diff or "wrong answer (interactor)"
                     else:
-                        actual = out.read_bytes() if out.exists() else b""
-                        expected = ans.read_bytes()
-                        if not actual.strip() and expected.strip():
-                            result, diff = "no-output", "program produced no output"
+                        classified = classify(res, memlimit_bytes, outputlimit_bytes, out, err)
+                        if classified is not None:
+                            result = classified
+                        elif val_rc == 42:
+                            result = "correct"
+                        elif val_rc == 43:
+                            result = "wrong-answer"
+                            diff = diff or "wrong answer (interactor)"
                         else:
-                            ok, diff = compare_output(expected, actual)
-                            result = "correct" if ok else "wrong-answer"
+                            err_text = val_err.decode("utf-8", "replace")[:500]
+                            raise RuntimeError(f"interactor exited with unexpected code {val_rc}: {err_text}")
                 else:
-                    result = classified
+                    res = self.sandbox.run(
+                        run_cmd,
+                        workdir,
+                        Limits(
+                            cpu_seconds=tl,
+                            wall_seconds=tl * 2 + 1,
+                            memory_bytes=memlimit_bytes + lang.as_slack_bytes,
+                            stack_bytes=memlimit_bytes,
+                            fsize_bytes=outputlimit_bytes + 1,
+                        ),
+                        stdin=cur_input,
+                        stdout=out,
+                        stderr=err,
+                    )
+                    last_res = res
+                    max_cpu = max(max_cpu, res.cpu_time)
+                    max_wall = max(max_wall, res.wall_time)
+                    max_mem = max(max_mem, res.memory_bytes)
+
+                    classified = classify(res, memlimit_bytes, outputlimit_bytes, out, err)
+                    diff = ""
+                    if classified is None:
+                        if compare_run is not None:
+                            if not out.exists():
+                                out.write_bytes(b"")
+                            result, diff = self.run_custom_compare(
+                                compare_run, cur_input, ans, out, feedbackdir
+                            )
+                        else:
+                            actual = out.read_bytes() if out.exists() else b""
+                            expected = ans.read_bytes()
+                            if not actual.strip() and expected.strip():
+                                result, diff = "no-output", "program produced no output"
+                            else:
+                                ok, diff = compare_output(expected, actual)
+                                result = "correct" if ok else "wrong-answer"
+                    else:
+                        result = classified
 
                 if result != "correct":
                     break

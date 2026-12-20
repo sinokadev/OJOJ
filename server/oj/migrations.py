@@ -157,12 +157,19 @@ def _m005_problem_pass_limit(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE problems ADD COLUMN pass_limit INTEGER NOT NULL DEFAULT 1")
 
 
+def _m006_problem_interactive(conn: sqlite3.Connection) -> None:
+    cols = _table_columns(conn, "problems")
+    if "is_interactive" not in cols:
+        conn.execute("ALTER TABLE problems ADD COLUMN is_interactive INTEGER NOT NULL DEFAULT 0")
+
+
 MIGRATIONS: list[tuple[str, str, Callable[[sqlite3.Connection], None]]] = [
     ("001", "user_profile_columns", _m001_user_profile_columns),
     ("002", "problem_category_and_special_judge", _m002_problem_category_and_special_judge),
     ("003", "seed_special_judge_sample", _m003_seed_special_judge_sample),
     ("004", "problem_validator_files", _m004_problem_validator_files),
     ("005", "problem_pass_limit", _m005_problem_pass_limit),
+    ("006", "problem_interactive", _m006_problem_interactive),
 ]
 
 

@@ -60,6 +60,7 @@ static void set_limit(int resource, rlim_t soft, rlim_t hard) {
 }
 
 static void redirect(const char *path, int fd, int flags) {
+    if (path && strcmp(path, "-") == 0) return;
     const char *p = path ? path : "/dev/null";
     int f = open(p, flags, 0644);
     if (f < 0) {
