@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+import logging
 import sqlite3
+import time
 from contextlib import contextmanager
 from datetime import date, datetime
 
 from . import config
+
+log = logging.getLogger("oj.db")
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS users (
@@ -20,18 +24,24 @@ CREATE TABLE IF NOT EXISTS users (
 );
 
 CREATE TABLE IF NOT EXISTS problems (
-    id              INTEGER PRIMARY KEY,
-    title           TEXT NOT NULL,
-    source          TEXT NOT NULL DEFAULT '',
-    description     TEXT NOT NULL DEFAULT '',
-    input_spec      TEXT NOT NULL DEFAULT '',
-    output_spec     TEXT NOT NULL DEFAULT '',
-    hint            TEXT NOT NULL DEFAULT '',
-    time_limit_ms   INTEGER NOT NULL DEFAULT 1000,
-    memory_limit_mb INTEGER NOT NULL DEFAULT 256,
-    is_public       INTEGER NOT NULL DEFAULT 1,
-    created_at      TEXT NOT NULL,
-    updated_at      TEXT NOT NULL
+    id                 INTEGER PRIMARY KEY,
+    title              TEXT NOT NULL,
+    source             TEXT NOT NULL DEFAULT '',
+    description        TEXT NOT NULL DEFAULT '',
+    input_spec         TEXT NOT NULL DEFAULT '',
+    output_spec        TEXT NOT NULL DEFAULT '',
+    hint               TEXT NOT NULL DEFAULT '',
+    time_limit_ms      INTEGER NOT NULL DEFAULT 1000,
+    memory_limit_mb    INTEGER NOT NULL DEFAULT 256,
+    is_public          INTEGER NOT NULL DEFAULT 1,
+    category           TEXT NOT NULL DEFAULT 'OFFICIAL',
+    is_special_judge   INTEGER NOT NULL DEFAULT 0,
+    validator_lang       TEXT NOT NULL DEFAULT 'python3',
+    validator_code       TEXT NOT NULL DEFAULT '',
+    validator_filename   TEXT NOT NULL DEFAULT '',
+    validator_files_json TEXT NOT NULL DEFAULT '',
+    created_at           TEXT NOT NULL,
+    updated_at         TEXT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS testcases (
@@ -170,31 +180,47 @@ SAMPLE_TESTS = [
 ]
 
 
-def init_db() -> None:
-    from . import testcases  # local import to avoid a cycle
+def init_db(retries: int = 10, base_delay: float = 0.5) -> list[str]:
+    """Initialize SQLite schema, seed initial data, and run all pending migrations.
 
-    config.ensure_data_dir()
-    conn = connect()
-    try:
-        conn.execute("PRAGMA journal_mode = WAL")
-        conn.executescript(SCHEMA)
-        user_cols = {r["name"] for r in conn.execute("PRAGMA table_info(users)")}
-        if "email" not in user_cols:
-            conn.execute("ALTER TABLE users ADD COLUMN email TEXT NOT NULL DEFAULT ''")
-        if "bio" not in user_cols:
-            conn.execute("ALTER TABLE users ADD COLUMN bio TEXT NOT NULL DEFAULT ''")
-        if conn.execute("SELECT COUNT(*) FROM problems").fetchone()[0] == 0:
-            ts = now()
-            with transaction(conn):
-                p = SAMPLE_PROBLEM
-                conn.execute(
-                    "INSERT INTO problems (id, title, source, description, input_spec, output_spec, hint,"
-                    " time_limit_ms, memory_limit_mb, is_public, created_at, updated_at)"
-                    " VALUES (?, ?, ?, ?, ?, ?, ?, 1000, 128, 1, ?, ?)",
-                    (config.FIRST_PROBLEM_ID, p["title"], p["source"], p["description"], p["input_spec"],
-                     p["output_spec"], p["hint"], ts, ts),
-                )
-                for inp, out, sample in SAMPLE_TESTS:
-                    testcases.add_testcase(conn, config.FIRST_PROBLEM_ID, inp.encode(), out.encode(), sample)
-    finally:
-        conn.close()
+    Retries transient SQLite readiness/lock errors, and raises clearly on failure.
+    """
+    from . import migrations, testcases  # local imports to avoid cycles
+
+    last_err: Exception | None = None
+    for attempt in range(1, retries + 1):
+        conn: sqlite3.Connection | None = None
+        try:
+            config.ensure_data_dir()
+            conn = connect()
+            conn.execute("PRAGMA journal_mode = WAL")
+            conn.executescript(SCHEMA)
+            if conn.execute("SELECT COUNT(*) FROM problems").fetchone()[0] == 0:
+                ts = now()
+                with transaction(conn):
+                    if conn.execute("SELECT COUNT(*) FROM problems").fetchone()[0] == 0:
+                        p = SAMPLE_PROBLEM
+                        conn.execute(
+                            "INSERT INTO problems (id, title, source, description, input_spec, output_spec, hint,"
+                            " time_limit_ms, memory_limit_mb, is_public, created_at, updated_at)"
+                            " VALUES (?, ?, ?, ?, ?, ?, ?, 1000, 128, 1, ?, ?)",
+                            (config.FIRST_PROBLEM_ID, p["title"], p["source"], p["description"], p["input_spec"],
+                             p["output_spec"], p["hint"], ts, ts),
+                        )
+                        for inp, out, sample in SAMPLE_TESTS:
+                            testcases.add_testcase(conn, config.FIRST_PROBLEM_ID, inp.encode(), out.encode(), sample)
+            return migrations.run_migrations(conn)
+        except sqlite3.OperationalError as e:
+            last_err = e
+            if attempt >= retries:
+                break
+            delay = min(base_delay * attempt, 3.0)
+            log.warning("database not ready (attempt %d/%d): %s — retrying in %.1fs", attempt, retries, e, delay)
+            time.sleep(delay)
+        finally:
+            if conn is not None:
+                conn.close()
+
+    log.error("database initialization/migration failed after %d attempts: %s", retries, last_err)
+    assert last_err is not None
+    raise last_err

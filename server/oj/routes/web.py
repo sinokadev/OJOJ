@@ -26,12 +26,23 @@ from ..security import (
     verify_csrf,
     verify_password,
 )
-from ..templating import render
+from ..templating import get_user_problem_states, render
 
 router = APIRouter(dependencies=[Depends(verify_csrf)])
 PAGE_SIZE = 50
 STATUS_PAGE_SIZE = 20
 JUDGEHOST_ONLINE_SECONDS = 60
+
+SUBMISSION_SORTS: dict[str, tuple[str, str]] = {
+    "submitted_desc": ("제출 시간 (최신순)", "s.submitted_at DESC, s.id DESC"),
+    "submitted_asc": ("제출 시간 (오래된순)", "s.submitted_at ASC, s.id ASC"),
+    "time_asc": ("실행 시간 (빠른순)", "(s.time_ms IS NULL) ASC, s.time_ms ASC, s.id DESC"),
+    "time_desc": ("실행 시간 (느린순)", "(s.time_ms IS NULL) ASC, s.time_ms DESC, s.id DESC"),
+    "code_asc": ("코드 길이 (짧은순)", "s.code_length ASC, s.id DESC"),
+    "code_desc": ("코드 길이 (긴순)", "s.code_length DESC, s.id DESC"),
+    "memory_asc": ("메모리 (적은순)", "(s.memory_kb IS NULL) ASC, s.memory_kb ASC, s.id DESC"),
+    "memory_desc": ("메모리 (많은순)", "(s.memory_kb IS NULL) ASC, s.memory_kb DESC, s.id DESC"),
+}
 
 
 def judging_progress(conn: sqlite3.Connection, submission_ids: list[int]) -> dict[int, int]:
@@ -91,21 +102,42 @@ def index():
 
 
 @router.get("/problems")
-def problem_list(request: Request, page: int = 1, q: str = "", conn: sqlite3.Connection = Depends(get_db)):
+def problem_list(request: Request, page: int = 1, q: str = "", category: str = "",
+                 conn: sqlite3.Connection = Depends(get_db)):
     user = current_user(request, conn)
-    where, params = [], []
+    base_where, base_params = [], []
     if not (user and user["is_admin"]):
-        where.append("p.is_public = 1")
+        base_where.append("p.is_public = 1")
     q = q.strip()
     if q:
-        where.append("(p.title LIKE ? OR p.source LIKE ? OR CAST(p.id AS TEXT) = ?)")
-        params += [f"%{q}%", f"%{q}%", q]
+        base_where.append("(p.title LIKE ? OR p.source LIKE ? OR CAST(p.id AS TEXT) = ?)")
+        base_params += [f"%{q}%", f"%{q}%", q]
+
+    cat = category.strip().upper()
+    if cat not in config.PROBLEM_CATEGORIES:
+        cat = ""
+
+    base_where_sql = ("WHERE " + " AND ".join(base_where)) if base_where else ""
+    cat_rows = conn.execute(
+        f"SELECT p.category, COUNT(*) AS cnt FROM problems p {base_where_sql} GROUP BY p.category",
+        base_params,
+    ).fetchall()
+    counts = {"ALL": 0, "OFFICIAL": 0, "UNOFFICIAL": 0}
+    for r in cat_rows:
+        c = r["category"] if r["category"] in config.PROBLEM_CATEGORIES else "OFFICIAL"
+        counts[c] = counts.get(c, 0) + r["cnt"]
+        counts["ALL"] += r["cnt"]
+
+    where, params = list(base_where), list(base_params)
+    if cat:
+        where.append("p.category = ?")
+        params.append(cat)
     where_sql = ("WHERE " + " AND ".join(where)) if where else ""
     total = conn.execute(f"SELECT COUNT(*) FROM problems p {where_sql}", params).fetchone()[0]
     pg = paginate(total, page, PAGE_SIZE)
     rows = conn.execute(
         f"""
-        SELECT p.id, p.title, p.source, p.is_public,
+        SELECT p.id, p.title, p.source, p.is_public, p.category, p.is_special_judge,
                COUNT(s.id) AS submit_count,
                COALESCE(SUM(s.result = 'AC'), 0) AS ac_count,
                COALESCE(SUM(s.result IN ('AC','WA','TLE','MLE','OLE','RE','CE')), 0) AS judged_count,
@@ -116,15 +148,35 @@ def problem_list(request: Request, page: int = 1, q: str = "", conn: sqlite3.Con
         """,
         params + [PAGE_SIZE, pg["offset"]],
     ).fetchall()
-    my = {}
-    if user:
-        for r in conn.execute(
-            "SELECT problem_id, MAX(result = 'AC') AS solved FROM submissions WHERE user_id = ? GROUP BY problem_id",
-            (user["id"],),
-        ):
-            my[r["problem_id"]] = "solved" if r["solved"] else "tried"
-    problems = [dict(r, ratio=ratio(r["ac_count"], r["judged_count"]), my=my.get(r["id"])) for r in rows]
-    return render(request, conn, "problems.html", problems=problems, pg=pg, q=q)
+    my_problems = get_user_problem_states(conn, user["id"]) if user else {}
+    problems = [
+        dict(
+            r,
+            ratio=ratio(r["ac_count"], r["judged_count"]),
+            my="solved" if my_problems.get(r["id"]) == "solved" else ("tried" if my_problems.get(r["id"]) == "failed" else None),
+        )
+        for r in rows
+    ]
+    query_params = {}
+    if q:
+        query_params["q"] = q
+    if cat:
+        query_params["category"] = cat
+    query = urlencode(query_params)
+    q_only = urlencode({"q": q}) if q else ""
+    return render(
+        request,
+        conn,
+        "problems.html",
+        problems=problems,
+        pg=pg,
+        q=q,
+        category=cat,
+        counts=counts,
+        query=query,
+        q_only=q_only,
+        my_problems=my_problems,
+    )
 
 
 @router.get("/problems/{problem_id}")
@@ -230,7 +282,7 @@ def site_status(request: Request, conn: sqlite3.Connection = Depends(get_db)):
 
 @router.get("/submissions")
 def submission_list(request: Request, page: int = 1, problem_id: str = "", user: str = "", language: str = "",
-                    result: str = "", conn: sqlite3.Connection = Depends(get_db)):
+                    result: str = "", sort: str = "submitted_desc", conn: sqlite3.Connection = Depends(get_db)):
     me = current_user(request, conn)
     where, params = [], []
     if not (me and me["is_admin"]):
@@ -247,20 +299,51 @@ def submission_list(request: Request, page: int = 1, problem_id: str = "", user:
     if result in config.RESULTS:
         where.append("s.result = ?")
         params.append(result)
+    sort_key = sort if sort in SUBMISSION_SORTS else "submitted_desc"
+    order_sql = SUBMISSION_SORTS[sort_key][1]
     where_sql = ("WHERE " + " AND ".join(where)) if where else ""
     base = f"FROM submissions s JOIN users u ON u.id = s.user_id JOIN problems p ON p.id = s.problem_id {where_sql}"
     total = conn.execute(f"SELECT COUNT(*) {base}", params).fetchone()[0]
     pg = paginate(total, page, STATUS_PAGE_SIZE)
     rows = conn.execute(
         f"SELECT s.id, s.problem_id, s.user_id, s.language, s.result, s.time_ms, s.memory_kb, s.code_length,"
-        f" s.submitted_at, u.username, p.title {base} ORDER BY s.id DESC LIMIT ? OFFSET ?",
+        f" s.submitted_at, u.username, p.title {base} ORDER BY {order_sql} LIMIT ? OFFSET ?",
         params + [STATUS_PAGE_SIZE, pg["offset"]],
     ).fetchall()
     progress = judging_progress(conn, [r["id"] for r in rows if r["result"] == "JG"])
     subs = [dict(r, can_view=can_view_source(me, r), progress=progress.get(r["id"])) for r in rows]
-    filters = {"problem_id": problem_id, "user": user, "language": language, "result": result}
-    query = urlencode({k: v for k, v in filters.items() if v})
-    return render(request, conn, "submissions.html", subs=subs, pg=pg, filters=filters, query=query)
+    base_filters = {"problem_id": problem_id, "user": user, "language": language, "result": result}
+    filters = {**base_filters, "sort": sort_key}
+    query_dict = {k: v for k, v in base_filters.items() if v}
+    if sort_key != "submitted_desc":
+        query_dict["sort"] = sort_key
+    query = urlencode(query_dict)
+
+    def sort_href(asc_key: str, desc_key: str, default_key: str) -> str:
+        next_key = desc_key if sort_key == asc_key else (asc_key if sort_key == desc_key else default_key)
+        q = {k: v for k, v in base_filters.items() if v}
+        if next_key != "submitted_desc":
+            q["sort"] = next_key
+        qs = urlencode(q)
+        return f"/submissions?{qs}" if qs else "/submissions"
+
+    sort_links = {
+        "memory": sort_href("memory_asc", "memory_desc", "memory_asc"),
+        "time": sort_href("time_asc", "time_desc", "time_asc"),
+        "code": sort_href("code_asc", "code_desc", "code_asc"),
+        "submitted": sort_href("submitted_asc", "submitted_desc", "submitted_desc"),
+    }
+    return render(
+        request,
+        conn,
+        "submissions.html",
+        subs=subs,
+        pg=pg,
+        filters=filters,
+        query=query,
+        sort_options=[(k, v[0]) for k, v in SUBMISSION_SORTS.items()],
+        sort_links=sort_links,
+    )
 
 
 @router.get("/submissions/poll")

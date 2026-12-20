@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "_macros.html" import problem_link with context %}
 {% block title %}{{ profile.username }} - {{ site_name }}{% endblock %}
 {% block content %}
 <div class="profile-header">
@@ -81,7 +82,7 @@
   <div class="problem-list-box">
     {% if solved %}
       <div class="problem-links">
-        {% for p in solved %}<a class="plink plink-ac" href="/problems/{{ p.id }}" title="{{ p.id }}번: {{ p.title }}">{{ p.id }}</a>{% endfor %}
+        {% for p in solved %}{{ problem_link(p.id, title=p.id ~ '번: ' ~ p.title, extra_class='plink') }}{% endfor %}
       </div>
     {% else %}
       <span class="muted small">아직 맞은 문제가 없습니다.</span>
@@ -97,7 +98,7 @@
   <div class="problem-list-box">
     {% if failed %}
       <div class="problem-links">
-        {% for p in failed %}<a class="plink plink-wa" href="/problems/{{ p.id }}" title="{{ p.id }}번: {{ p.title }}">{{ p.id }}</a>{% endfor %}
+        {% for p in failed %}{{ problem_link(p.id, title=p.id ~ '번: ' ~ p.title, extra_class='plink') }}{% endfor %}
       </div>
     {% else %}
       <span class="muted small">시도 후 실패한 문제가 없습니다.</span>

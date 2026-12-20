@@ -20,7 +20,9 @@ def assign_next(conn: sqlite3.Connection, hostname: str) -> dict | None:
         if not active["active"]:
             return None
         sub = conn.execute(
-            "SELECT s.*, p.time_limit_ms, p.memory_limit_mb FROM submissions s"
+            "SELECT s.*, p.time_limit_ms, p.memory_limit_mb, p.is_special_judge,"
+            " p.validator_code, p.validator_files_json"
+            " FROM submissions s"
             " JOIN problems p ON p.id = s.problem_id"
             " WHERE s.result = 'PD' ORDER BY s.id LIMIT 1"
         ).fetchone()
@@ -39,6 +41,11 @@ def assign_next(conn: sqlite3.Connection, hostname: str) -> dict | None:
 
     lang = config.LANGUAGES[sub["language"]]
     maxruntime = sub["time_limit_ms"] / 1000 * lang["time_factor"] + lang["time_extra"]
+    use_spj = bool(
+        sub["is_special_judge"]
+        and ((sub["validator_code"] or "").strip() or (sub["validator_files_json"] or "").strip())
+    )
+    compare_id = executables.problem_compare_id(sub["problem_id"]) if use_spj else "compare"
     return {
         "submitid": sub["id"],
         "cid": config.ARCHIVE_CID,
@@ -54,11 +61,11 @@ def assign_next(conn: sqlite3.Connection, hostname: str) -> dict | None:
         "memlimit": sub["memory_limit_mb"] * 1024,
         "outputlimit": config.DEFAULT_OUTPUT_LIMIT_KB,
         "run": "run",
-        "compare": "compare",
+        "compare": compare_id,
         "compare_args": "",
         "compile_script": sub["language"],
         "combined_run_compare": False,
-        "compare_md5sum": executables.get_md5("compare"),
+        "compare_md5sum": executables.get_md5(compare_id, conn=conn),
         "run_md5sum": executables.get_md5("run"),
         "compile_script_md5sum": executables.get_md5(sub["language"]),
         "judgingid": judging_id,

@@ -4,11 +4,15 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import io
 import logging
+import os
 import shutil
+import subprocess
 import tempfile
 import time
 import traceback
+import zipfile
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -50,6 +54,8 @@ class JudgeDaemon:
         self.languages = languages or build_languages()
         self.tc_cache = config.cache_dir / "testcases"
         self.tc_cache.mkdir(parents=True, exist_ok=True)
+        self.exec_cache = config.cache_dir / "executables"
+        self.exec_cache.mkdir(parents=True, exist_ok=True)
         config.work_dir.mkdir(parents=True, exist_ok=True)
 
     # ------------------------------------------------------------------ main loop
@@ -124,6 +130,94 @@ class JudgeDaemon:
             paths.append(path)
         return paths[0], paths[1]
 
+    def fetch_compare_executable(self, execid: str, md5sum: str) -> Path:
+        """Download, unpack, and (if needed) build a DOMjudge output_validator executable."""
+        safe_id = "".join(ch if ch.isalnum() or ch in ("_", "-") else "_" for ch in execid)
+        safe_md5 = "".join(ch for ch in (md5sum or "nomd5") if ch.isalnum())[:32] or "nomd5"
+        target_dir = self.exec_cache / f"{safe_id}-{safe_md5}"
+        run_path = target_dir / "run"
+        if run_path.exists() and os.access(run_path, os.X_OK):
+            return run_path
+
+        data = self.api.executable(execid)
+        if md5sum and hashlib.md5(data).hexdigest() != md5sum:
+            raise RuntimeError(f"md5 mismatch for executable '{execid}'")
+
+        tmp_dir = Path(tempfile.mkdtemp(prefix=f"{safe_id}-", dir=self.exec_cache))
+        try:
+            with zipfile.ZipFile(io.BytesIO(data)) as zf:
+                for info in zf.infolist():
+                    if info.is_dir():
+                        continue
+                    rel = Path(info.filename)
+                    if rel.is_absolute() or ".." in rel.parts:
+                        continue
+                    dest = (tmp_dir / rel).resolve()
+                    if tmp_dir.resolve() not in dest.parents:
+                        continue
+                    dest.parent.mkdir(parents=True, exist_ok=True)
+                    dest.write_bytes(zf.read(info))
+                    mode = (info.external_attr >> 16) & 0o777
+                    dest.chmod(0o755 if (mode & 0o111) else 0o644)
+
+            build_script = tmp_dir / "build"
+            if build_script.exists():
+                build_script.chmod(0o755)
+                proc = subprocess.run(
+                    [str(build_script)],
+                    cwd=str(tmp_dir),
+                    capture_output=True,
+                    text=True,
+                    timeout=self.config.compile_time_limit,
+                )
+                if proc.returncode != 0:
+                    raise RuntimeError(
+                        f"failed to build compare executable '{execid}': {(proc.stderr or proc.stdout)[:1000]}"
+                    )
+
+            built_run = tmp_dir / "run"
+            if not built_run.exists():
+                raise RuntimeError(f"compare executable '{execid}' did not produce 'run'")
+            built_run.chmod(0o755)
+
+            if target_dir.exists():
+                shutil.rmtree(tmp_dir, ignore_errors=True)
+            else:
+                try:
+                    tmp_dir.rename(target_dir)
+                except OSError:
+                    shutil.rmtree(tmp_dir, ignore_errors=True)
+            return target_dir / "run"
+        except Exception:
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+            raise
+
+    def run_custom_compare(self, compare_run: Path, inp: Path, ans: Path, out: Path, feedbackdir: Path) -> tuple[str, str]:
+        """Run a DOMjudge output_validator (exit 42 = AC, exit 43 = WA)."""
+        feedbackdir.mkdir(parents=True, exist_ok=True)
+        with open(out, "rb") as fin:
+            try:
+                proc = subprocess.run(
+                    [str(compare_run), str(inp), str(ans), str(feedbackdir)],
+                    stdin=fin,
+                    capture_output=True,
+                    timeout=self.config.compile_time_limit,
+                )
+            except subprocess.TimeoutExpired:
+                raise RuntimeError("output validator timed out")
+
+        msg = ""
+        judge_msg = feedbackdir / "judgemessage.txt"
+        if judge_msg.exists():
+            msg = _read_tail(judge_msg, 8192).decode("utf-8", "replace").strip()
+
+        if proc.returncode == 42:
+            return "correct", msg
+        if proc.returncode == 43:
+            return "wrong-answer", msg or "wrong answer (validator)"
+        err_text = proc.stderr.decode("utf-8", "replace")[:500]
+        raise RuntimeError(f"output validator exited with unexpected code {proc.returncode}: {err_text}")
+
     def judge(self, j: dict) -> None:
         jid = j["judgingid"]
         langid = j.get("compile_script") or j.get("langid")
@@ -185,6 +279,11 @@ class JudgeDaemon:
         for p in workdir.iterdir():
             p.chmod(0o755 if p.is_file() and p.name == "main" else 0o644)
 
+        compare_id = j.get("compare") or "compare"
+        compare_run: Path | None = None
+        if compare_id != "compare":
+            compare_run = self.fetch_compare_executable(compare_id, j.get("compare_md5sum") or "")
+
         final = "correct"
         for idx, tc in enumerate(testcases, 1):
             inp, ans = self.fetch_testcase(tc)
@@ -209,13 +308,20 @@ class JudgeDaemon:
             result = classify(res, memlimit_bytes, outputlimit_bytes, out, err)
             diff = ""
             if result is None:
-                actual = out.read_bytes() if out.exists() else b""
-                expected = ans.read_bytes()
-                if not actual.strip() and expected.strip():
-                    result, diff = "no-output", "program produced no output"
+                if compare_run is not None:
+                    if not out.exists():
+                        out.write_bytes(b"")
+                    result, diff = self.run_custom_compare(
+                        compare_run, inp, ans, out, workdir / f"feedback-{idx}"
+                    )
                 else:
-                    ok, diff = compare_output(expected, actual)
-                    result = "correct" if ok else "wrong-answer"
+                    actual = out.read_bytes() if out.exists() else b""
+                    expected = ans.read_bytes()
+                    if not actual.strip() and expected.strip():
+                        result, diff = "no-output", "program produced no output"
+                    else:
+                        ok, diff = compare_output(expected, actual)
+                        result = "correct" if ok else "wrong-answer"
 
             system_msg = (
                 f"exitcode={res.exitcode} signal={res.signal} cpu={res.cpu_time:.3f}s "

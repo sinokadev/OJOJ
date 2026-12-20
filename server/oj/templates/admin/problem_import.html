@@ -1,0 +1,50 @@
+{% extends "base.html" %}
+{% block title %}문제 패키지 업로드 - {{ site_name }}{% endblock %}
+{% block content %}
+<div class="page-head">
+  <h1>ICPC / DOMjudge 문제 패키지 업로드</h1>
+  <div class="actions">
+    <a class="btn" href="/admin/problems/new">직접 입력으로 등록</a>
+    <a class="btn" href="/admin">관리 대시보드</a>
+  </div>
+</div>
+
+<form method="post" enctype="multipart/form-data" class="problem-form">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  <label>문제 패키지 파일 (.zip)
+    <input type="file" name="package" accept=".zip" required>
+  </label>
+  <div class="row">
+    <label>문제 구분
+      <select name="category">
+        {% for key, cat in PROBLEM_CATEGORIES.items() %}
+          <option value="{{ key }}" {% if form_data.category == key %}selected{% endif %}>{{ cat.full_label }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <label>문제 번호 <span class="muted small">(비워두면 자동: {{ next_id }})</span>
+      <input type="number" name="id" value="{{ form_data.id }}" min="1" placeholder="{{ next_id }}">
+    </label>
+    <label class="check">
+      <input type="checkbox" name="is_public" value="1" {% if form_data.is_public %}checked{% endif %}> 공개
+    </label>
+  </div>
+  <button class="btn btn-primary">패키지 업로드 및 등록</button>
+</form>
+
+<h2>지원하는 패키지 구조</h2>
+<div class="card">
+  <p class="small" style="margin-top:0">표준 ICPC / DOMjudge Problem Package(<code>.zip</code>) 형식을 지원합니다. 루트 또는 단일 상위 폴더 아래에 다음 항목을 포함하세요.</p>
+  <pre class="output small" style="margin-bottom:8px">problem.zip
+├── problem.yaml              # 제목(name), 출처(source), limits(memory, time_limit), validation
+├── domjudge-problem.ini      # (선택) timelimit, name, special_compare
+├── problem_statement/        # (선택) problem.ko.md / problem.md / problem.tex
+├── data/
+│   ├── sample/               # 예제 테스트케이스 (*.in + *.ans 또는 *.out)
+│   └── secret/               # 비공개 테스트케이스 (*.in + *.ans 또는 *.out)
+└── output_validators/        # (선택) 스페셜 저지 validator (run, build + *.cpp, *.py, *.sh)</pre>
+  <p class="muted small" style="margin:0">
+    등록 즉시 테스트케이스와 스페셜 저지(<code>output_validators/</code>)가 DB 및 DOMjudge judgehost API(<code>compare_p&lt;번호&gt;</code>)에 반영됩니다.
+  </p>
+</div>
+{% endblock %}

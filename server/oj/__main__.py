@@ -1,9 +1,10 @@
-"""CLI: ``uv run python -m oj [serve|create-admin]``."""
+"""CLI: ``uv run python -m oj [serve|migrate|create-admin]``."""
 
 from __future__ import annotations
 
 import argparse
 import getpass
+import logging
 import sys
 
 
@@ -16,6 +17,8 @@ def main(argv=None) -> int:
     serve.add_argument("--port", type=int, default=8000)
     serve.add_argument("--reload", action="store_true", help="auto reload on code changes (development)")
 
+    sub.add_parser("migrate", help="run database schema migrations and seed data")
+
     ca = sub.add_parser("create-admin", help="create an admin user (or promote an existing one)")
     ca.add_argument("username")
     ca.add_argument("--password", help="password (prompted if omitted)")
@@ -23,12 +26,35 @@ def main(argv=None) -> int:
     args = parser.parse_args(argv)
     cmd = args.cmd or "serve"
 
-    from . import config
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+    )
+
+    from . import config, db
+
+    if cmd == "migrate":
+        try:
+            applied = db.init_db()
+            config.ensure_config_file()
+            if applied:
+                print(f"[migrate] applied: {', '.join(applied)}", flush=True)
+            else:
+                print("[migrate] database is up to date", flush=True)
+            return 0
+        except Exception as e:
+            logging.getLogger("oj.migrate").exception("database migration failed: %s", e)
+            return 1
 
     if cmd == "serve":
         host = getattr(args, "host", "127.0.0.1")
         port = getattr(args, "port", 8000)
         api_host = "127.0.0.1" if host in ("0.0.0.0", "::") else host
+        try:
+            db.init_db()
+        except Exception as e:
+            logging.getLogger("oj.serve").exception("startup migration failed, aborting server start: %s", e)
+            return 1
         # Make sure restapi.secret points to the address this server listens on.
         config.ensure_restapi_secret(f"http://{api_host}:{port}/api/v4")
         import uvicorn

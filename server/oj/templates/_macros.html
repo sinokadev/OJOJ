@@ -12,3 +12,16 @@
 {% macro result_badge(code, progress=None) -%}
 <span class="result result-{{ RESULTS[code].cls }}">{{ RESULTS[code].label }}{% if code == 'JG' and progress is not none %} ({{ progress }}%){% endif %}</span>
 {%- endmacro %}
+
+{% macro problem_link(problem_id, label=None, title=None, states=None, extra_class="") -%}
+{%- set _states = states if states is not none else (my_problems if my_problems is defined else {}) -%}
+{%- set _state = _states.get(problem_id) -%}
+{%- if _state == 'solved' -%}
+  {%- set _cls = 'problem-link problem-link-solved' -%}
+{%- elif _state == 'failed' -%}
+  {%- set _cls = 'problem-link problem-link-failed' -%}
+{%- else -%}
+  {%- set _cls = 'problem-link problem-link-unsolved' -%}
+{%- endif -%}
+<a class="{{ _cls }}{% if extra_class %} {{ extra_class }}{% endif %}" href="/problems/{{ problem_id }}"{% if title %} title="{{ title }}"{% endif %}>{{ label if label is not none else problem_id }}</a>
+{%- endmacro %}

@@ -150,4 +150,16 @@ document.addEventListener("DOMContentLoaded", () => {
       setTimeout(poll, 300);
     }
   }
+
+  // 6. Toggle special judge validator section on admin problem form
+  const spjToggles = document.querySelectorAll("[data-spj-toggle]");
+  const spjBox = document.querySelector("[data-spj-box]");
+  if (spjToggles.length && spjBox) {
+    const syncSpj = () => {
+      const checked = document.querySelector("[data-spj-toggle]:checked");
+      spjBox.classList.toggle("hidden", !checked || checked.value !== "1");
+    };
+    spjToggles.forEach((el) => el.addEventListener("change", syncSpj));
+    syncSpj();
+  }
 });

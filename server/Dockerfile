@@ -18,12 +18,13 @@ COPY server/pyproject.toml server/uv.lock ./
 RUN uv sync --frozen --no-dev
 
 COPY server/oj ./oj
-
-RUN mkdir -p /data
+COPY server/entrypoint.sh ./entrypoint.sh
+RUN chmod +x ./entrypoint.sh && mkdir -p /data
 
 EXPOSE 8000
 
 HEALTHCHECK --interval=5s --timeout=3s --start-period=5s --retries=10 \
     CMD python3 -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/problems', timeout=2)" || exit 1
 
+ENTRYPOINT ["/app/server/entrypoint.sh"]
 CMD ["uv", "run", "--no-sync", "python", "-m", "oj", "serve", "--host", "0.0.0.0", "--port", "8000"]

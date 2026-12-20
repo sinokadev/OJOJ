@@ -1,0 +1,11 @@
+FROM domjudge/judgehost:9.0.1
+
+# domjudge/judgehost:9.0.1 ships pypy3 inside /chroot/domjudge, not CPython python3.
+# Install python3 inside the chroot so OJOJ's python3 compile/run scripts work out of the box.
+RUN cp /etc/resolv.conf /chroot/domjudge/etc/resolv.conf \
+    && chroot /chroot/domjudge /bin/sh -c "\
+        export DEBIAN_FRONTEND=noninteractive && \
+        apt-get update && \
+        apt-get install -y --no-install-recommends python3 && \
+        rm -rf /var/lib/apt/lists/*" \
+    && rm -f /chroot/domjudge/etc/resolv.conf

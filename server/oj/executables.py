@@ -1,9 +1,13 @@
-"""Built-in DOMjudge executable ZIP archives (compile/run/compare) for official domjudge/judgehost."""
+"""Built-in & per-problem DOMjudge executable archives (compile/run/compare) for domjudge/judgehost."""
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import io
+import json
+import re
+import sqlite3
 import zipfile
 
 CPP17_COMPILE = """#!/bin/sh
@@ -66,6 +70,11 @@ except OSError:
 sys.exit(43)
 """
 
+CPP17_VALIDATOR_BUILD = """#!/bin/sh
+set -e
+exec g++ -O2 -std=gnu++17 -Wall -pipe -o run validator.cpp
+"""
+
 SCRIPTS: dict[str, str] = {
     "cpp17": CPP17_COMPILE,
     "python3": PYTHON3_COMPILE,
@@ -73,41 +82,141 @@ SCRIPTS: dict[str, str] = {
     "compare": DEFAULT_COMPARE,
 }
 
+_PROBLEM_COMPARE_RE = re.compile(r"^compare_p(\d+)$")
 _cache: dict[str, tuple[bytes, str]] = {}
 
+ExecutableFile = tuple[str, bytes, bool]  # (filename, content_bytes, is_executable)
 
-def _build_zip(script: str) -> tuple[bytes, str]:
+
+def problem_compare_id(problem_id: int) -> str:
+    return f"compare_p{int(problem_id)}"
+
+
+def _normalize_script(code: str, default_shebang: str) -> bytes:
+    text = code.replace("\r\n", "\n").replace("\r", "\n")
+    if not text.startswith("#!"):
+        text = default_shebang + "\n" + text
+    if not text.endswith("\n"):
+        text += "\n"
+    return text.encode("utf-8")
+
+
+def _build_validator_files(lang: str, code: str) -> list[ExecutableFile]:
+    if lang == "cpp17":
+        src = code.replace("\r\n", "\n").replace("\r", "\n")
+        if not src.endswith("\n"):
+            src += "\n"
+        return [
+            ("build", CPP17_VALIDATOR_BUILD.encode("utf-8"), True),
+            ("validator.cpp", src.encode("utf-8"), False),
+        ]
+    if lang == "sh":
+        return [("run", _normalize_script(code, "#!/bin/sh"), True)]
+    return [("run", _normalize_script(code, "#!/usr/bin/env python3"), True)]
+
+
+def _build_zip(files: list[ExecutableFile]) -> tuple[bytes, str]:
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-        info = zipfile.ZipInfo("run", date_time=(2026, 1, 1, 0, 0, 0))
-        info.create_system = 3  # Unix
-        info.external_attr = (0o100755 & 0xFFFF) << 16
-        zf.writestr(info, script.encode("utf-8"))
+        for name, content, is_exec in files:
+            info = zipfile.ZipInfo(name, date_time=(2026, 1, 1, 0, 0, 0))
+            info.create_system = 3  # Unix
+            mode = 0o100755 if is_exec else 0o100644
+            info.external_attr = (mode & 0xFFFF) << 16
+            zf.writestr(info, content)
     data = buf.getvalue()
     return data, hashlib.md5(data).hexdigest()
 
 
-def get_executable(exec_id: str) -> tuple[bytes, str] | None:
-    if exec_id not in SCRIPTS:
+def _parse_validator_bundle(raw_json: str) -> list[ExecutableFile] | None:
+    if not raw_json or not raw_json.strip():
         return None
-    if exec_id not in _cache:
-        _cache[exec_id] = _build_zip(SCRIPTS[exec_id])
-    return _cache[exec_id]
+    try:
+        items = json.loads(raw_json)
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(items, list) or not items:
+        return None
+    out: list[ExecutableFile] = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        name = str(item.get("filename") or "").strip()
+        b64 = str(item.get("content_b64") or "")
+        is_exec = bool(item.get("is_executable", False))
+        if not name or ".." in name.split("/") or name.startswith("/"):
+            continue
+        try:
+            content = base64.b64decode(b64)
+        except Exception:
+            continue
+        out.append((name, content, is_exec))
+    return out or None
+
+
+def get_files(exec_id: str, conn: sqlite3.Connection | None = None) -> list[ExecutableFile] | None:
+    """Return executable files [(filename, bytes, is_executable), ...] for built-in or per-problem validators."""
+    if exec_id in SCRIPTS:
+        return [("run", SCRIPTS[exec_id].encode("utf-8"), True)]
+
+    m = _PROBLEM_COMPARE_RE.match(exec_id)
+    if not m:
+        return None
+    pid = int(m.group(1))
+
+    own_conn = False
+    if conn is None:
+        from . import db
+
+        conn = db.connect()
+        own_conn = True
+    try:
+        row = conn.execute(
+            "SELECT is_special_judge, validator_lang, validator_code, validator_files_json"
+            " FROM problems WHERE id = ?",
+            (pid,),
+        ).fetchone()
+    finally:
+        if own_conn:
+            conn.close()
+
+    if row is None or not row["is_special_judge"]:
+        return None
+    bundle = _parse_validator_bundle(row["validator_files_json"] or "")
+    if bundle is not None:
+        return bundle
+    if not (row["validator_code"] or "").strip():
+        return None
+    return _build_validator_files(row["validator_lang"] or "python3", row["validator_code"])
+
+
+def get_executable(exec_id: str, conn: sqlite3.Connection | None = None) -> tuple[bytes, str] | None:
+    if exec_id in SCRIPTS:
+        if exec_id not in _cache:
+            _cache[exec_id] = _build_zip([("run", SCRIPTS[exec_id].encode("utf-8"), True)])
+        return _cache[exec_id]
+    files = get_files(exec_id, conn=conn)
+    if files is None:
+        return None
+    return _build_zip(files)
 
 
 def get_script(exec_id: str) -> str | None:
     return SCRIPTS.get(exec_id)
 
 
-def get_md5(exec_id: str) -> str | None:
-    res = get_executable(exec_id)
+def get_md5(exec_id: str, conn: sqlite3.Connection | None = None) -> str | None:
+    res = get_executable(exec_id, conn=conn)
     return res[1] if res else None
 
 
-def get_immutable_hash(exec_id: str) -> str | None:
-    """Compute DOMjudge 8.3+/9.0 ImmutableExecutable hash: md5(md5(content) + filename + is_executable)."""
-    script = SCRIPTS.get(exec_id)
-    if script is None:
+def get_immutable_hash(exec_id: str, conn: sqlite3.Connection | None = None) -> str | None:
+    """Compute DOMjudge 8.3+/9.0 ImmutableExecutable hash across all executable files."""
+    files = get_files(exec_id, conn=conn)
+    if files is None:
         return None
-    content_md5 = hashlib.md5(script.encode("utf-8")).hexdigest()
-    return hashlib.md5(f"{content_md5}run1".encode("utf-8")).hexdigest()
+    parts = [
+        f"{hashlib.md5(content).hexdigest()}{name}{'1' if is_exec else '0'}"
+        for name, content, is_exec in files
+    ]
+    return hashlib.md5("".join(parts).encode("utf-8")).hexdigest()

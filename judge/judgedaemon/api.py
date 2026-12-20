@@ -84,6 +84,10 @@ class JudgeAPI:
         data = self.request("GET", f"testcases/{testcaseid}/file/{kind}")
         return base64.b64decode(data or "")
 
+    def executable(self, execid: str) -> bytes:
+        data = self.request("GET", f"executables/{urllib.parse.quote(execid)}")
+        return base64.b64decode(data or "")
+
     def update_judging(self, hostname: str, judgingid, compile_success: bool, output_compile: str):
         return self.request(
             "PUT",

@@ -6,11 +6,12 @@ import io
 import re
 import sqlite3
 import zipfile
+from pathlib import Path
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import RedirectResponse, Response
 
-from .. import config, judging, testcases
+from .. import config, judging, problem_package, testcases
 from ..db import get_db, next_problem_id, now, transaction
 from ..security import flash, require_admin, verify_csrf
 from ..templating import render
@@ -31,7 +32,8 @@ def _get_problem(conn: sqlite3.Connection, problem_id: int) -> sqlite3.Row:
 def dashboard(request: Request, conn: sqlite3.Connection = Depends(get_db)):
     require_admin(request, conn)
     problems = conn.execute(
-        "SELECT p.id, p.title, p.source, p.is_public, p.time_limit_ms, p.memory_limit_mb,"
+        "SELECT p.id, p.title, p.source, p.is_public, p.category, p.is_special_judge,"
+        " p.time_limit_ms, p.memory_limit_mb,"
         " (SELECT COUNT(*) FROM testcases t WHERE t.problem_id = p.id) AS tc_count,"
         " (SELECT COUNT(*) FROM testcases t WHERE t.problem_id = p.id AND t.is_sample = 1) AS sample_count"
         " FROM problems p ORDER BY p.id"
@@ -46,12 +48,98 @@ def dashboard(request: Request, conn: sqlite3.Connection = Depends(get_db)):
 # --------------------------------------------------------------------------- problems
 
 
-def _problem_form_values(form) -> tuple[dict, str | None]:
+def _detect_validator_lang(filename: str, text: str, fallback: str) -> str:
+    ext = Path(filename).suffix.lower()
+    if ext in (".cpp", ".cc", ".cxx"):
+        return "cpp17"
+    if ext == ".py":
+        return "python3"
+    if ext == ".sh":
+        return "sh"
+    first_line = text.lstrip().splitlines()[0] if text.strip() else ""
+    if first_line.startswith("#!") and "python" in first_line:
+        return "python3"
+    if first_line.startswith("#!") and ("/sh" in first_line or "bash" in first_line):
+        return "sh"
+    return fallback if fallback in config.VALIDATOR_LANGS else "python3"
+
+
+def _extract_validator_from_zip(raw: bytes, fallback_lang: str) -> tuple[str | None, str, str, str | None]:
+    """Return (code, lang, filename, error) from an uploaded DOMjudge output_validator ZIP."""
+    try:
+        zf = zipfile.ZipFile(io.BytesIO(raw))
+    except zipfile.BadZipFile:
+        return None, fallback_lang, "", "올바른 ZIP 파일이 아닙니다."
+
+    candidates: list[tuple[int, str, zipfile.ZipInfo]] = []
+    for info in zf.infolist():
+        if info.is_dir():
+            continue
+        path_norm = info.filename.replace("\\", "/")
+        parts = [p for p in path_norm.split("/") if p]
+        if not parts or any(p == ".." or "\x00" in p for p in parts) or "__MACOSX" in parts:
+            continue
+        if info.file_size > config.MAX_VALIDATOR_BYTES:
+            return None, fallback_lang, "", f"validator 파일 크기는 최대 {config.MAX_VALIDATOR_BYTES // 1024}KB 입니다."
+        name = parts[-1]
+        ext = Path(name).suffix.lower()
+        if name == "run":
+            candidates.append((0, name, info))
+        elif ext in (".py", ".cpp", ".cc", ".cxx", ".sh"):
+            candidates.append((1, name, info))
+    if not candidates:
+        return None, fallback_lang, "", "ZIP 안에서 validator 파일(run, .py, .cpp, .sh)을 찾지 못했습니다."
+    candidates.sort(key=lambda x: (x[0], x[1]))
+    _, name, info = candidates[0]
+    data = zf.read(info)
+    if b"\x00" in data:
+        return None, fallback_lang, "", "텍스트 형태의 validator 소스/스크립트만 업로드할 수 있습니다."
+    code = data.decode("utf-8", "replace").replace("\r\n", "\n").replace("\r", "\n")
+    lang = _detect_validator_lang(name, code, fallback_lang)
+    return code, lang, name, None
+
+
+async def _problem_form_values(form, existing: sqlite3.Row | None = None) -> tuple[dict, str | None]:
     values = {k: (form.get(k) or "").replace("\r\n", "\n") for k in PROBLEM_FIELDS}
     values["title"] = values["title"].strip()
     values["source"] = values["source"].strip()
     values["is_public"] = 1 if form.get("is_public") else 0
+    category = (form.get("category") or "OFFICIAL").strip().upper()
+    values["category"] = category if category in config.PROBLEM_CATEGORIES else "OFFICIAL"
+    values["is_special_judge"] = 1 if str(form.get("is_special_judge") or "0") in ("1", "true", "on") else 0
+    vlang = (form.get("validator_lang") or "python3").strip()
+    values["validator_lang"] = vlang if vlang in config.VALIDATOR_LANGS else "python3"
+    values["validator_code"] = (form.get("validator_code") or "").replace("\r\n", "\n").replace("\r", "\n")
+    values["validator_filename"] = existing["validator_filename"] if existing is not None else ""
+    existing_bundle = existing["validator_files_json"] if existing is not None else ""
+    existing_code = existing["validator_code"] if existing is not None else ""
+    # Keep multi-file bundle unless validator_code was modified or a new file was uploaded
+    values["validator_files_json"] = existing_bundle if (existing_bundle and values["validator_code"] == existing_code) else ""
+
     error = None
+    upload = form.get("validator_file")
+    if upload is not None and hasattr(upload, "filename") and upload.filename:
+        raw = await upload.read(config.MAX_VALIDATOR_BYTES + 1)
+        if len(raw) > config.MAX_VALIDATOR_BYTES:
+            return values, f"validator 파일은 최대 {config.MAX_VALIDATOR_BYTES // 1024}KB 까지 업로드할 수 있습니다."
+        fname = Path(upload.filename).name
+        if fname.lower().endswith(".zip"):
+            code, lang, inner_name, zip_err = _extract_validator_from_zip(raw, values["validator_lang"])
+            if zip_err:
+                return values, zip_err
+            values["validator_code"] = code or ""
+            values["validator_lang"] = lang
+            values["validator_filename"] = f"{fname} ({inner_name})"
+            values["validator_files_json"] = ""
+        else:
+            if b"\x00" in raw:
+                return values, "바이너리 파일은 업로드할 수 없습니다. Python, C++ 또는 Shell 스크립트를 업로드해 주세요."
+            code = raw.decode("utf-8", "replace").replace("\r\n", "\n").replace("\r", "\n")
+            values["validator_code"] = code
+            values["validator_lang"] = _detect_validator_lang(fname, code, values["validator_lang"])
+            values["validator_filename"] = fname
+            values["validator_files_json"] = ""
+
     try:
         tl = float(form.get("time_limit") or 1)
         values["time_limit_ms"] = int(round(tl * 1000))
@@ -64,14 +152,87 @@ def _problem_form_values(form) -> tuple[dict, str | None]:
         error = "시간 제한은 0.1초 ~ 60초 사이여야 합니다."
     elif not (16 <= values["memory_limit_mb"] <= 4096):
         error = "메모리 제한은 16MB ~ 4096MB 사이여야 합니다."
+    elif values["is_special_judge"] and not values["validator_code"].strip() and not values["validator_files_json"]:
+        error = "스페셜 저지를 사용하려면 output_validator 코드를 입력하거나 파일을 업로드해 주세요."
+    elif len(values["validator_code"].encode("utf-8")) > config.MAX_VALIDATOR_BYTES:
+        error = f"validator 코드는 최대 {config.MAX_VALIDATOR_BYTES // 1024}KB 까지 입력할 수 있습니다."
     return values, error
+
+
+@router.get("/problems/import")
+def import_problem_form(request: Request, conn: sqlite3.Connection = Depends(get_db)):
+    require_admin(request, conn)
+    return render(
+        request,
+        conn,
+        "admin/problem_import.html",
+        next_id=next_problem_id(conn),
+        form_data={"id": "", "category": "OFFICIAL", "is_public": True},
+    )
+
+
+@router.post("/problems/import")
+async def import_problem_package(request: Request, conn: sqlite3.Connection = Depends(get_db)):
+    require_admin(request, conn)
+    form = await request.form()
+    pid_raw = str(form.get("id") or "").strip()
+    category = str(form.get("category") or "OFFICIAL").strip().upper()
+    is_public = bool(form.get("is_public"))
+    form_data = {"id": pid_raw, "category": category, "is_public": is_public}
+
+    upload = form.get("package")
+    if upload is None or not hasattr(upload, "filename") or not upload.filename:
+        flash(request, "[패키지 검증] 업로드할 ICPC/DOMjudge 문제 패키지(.zip) 파일을 선택해 주세요.", "error")
+        return render(
+            request, conn, "admin/problem_import.html", next_id=next_problem_id(conn), form_data=form_data
+        )
+
+    pid_override: int | None = None
+    if pid_raw:
+        if not pid_raw.isdigit():
+            flash(request, "[메타데이터 파싱] 문제 번호는 양의 정수만 입력할 수 있습니다.", "error")
+            return render(
+                request, conn, "admin/problem_import.html", next_id=next_problem_id(conn), form_data=form_data
+            )
+        pid_override = int(pid_raw)
+
+    raw_zip = await upload.read(config.MAX_ZIP_UPLOAD_BYTES + 1)
+    try:
+        res = problem_package.import_package(
+            conn,
+            raw_zip,
+            category=category,
+            is_public=is_public,
+            problem_id=pid_override,
+        )
+    except problem_package.PackageImportError as e:
+        flash(request, str(e), "error")
+        return render(
+            request, conn, "admin/problem_import.html", next_id=next_problem_id(conn), form_data=form_data
+        )
+
+    cat_label = config.PROBLEM_CATEGORIES[res["category"]]["label"]
+    spj_note = f", 스페셜 저지({res['compare_script_id']})" if res["is_special_judge"] else ""
+    flash(
+        request,
+        f"{res['problem_id']}번 문제 '{res['title']}'을(를) 패키지에서 등록했습니다. "
+        f"(구분: {cat_label}, 예제 {res['sample_count']}개 · 비공개 {res['secret_count']}개{spj_note})",
+        "success",
+    )
+    for w in res["warnings"]:
+        flash(request, w, "info")
+    return RedirectResponse(f"/admin/problems/{res['problem_id']}/edit", status_code=303)
 
 
 @router.get("/problems/new")
 def new_problem_form(request: Request, conn: sqlite3.Connection = Depends(get_db)):
     require_admin(request, conn)
-    p = {"id": "", "title": "", "source": "", "description": "", "input_spec": "", "output_spec": "",
-         "hint": "", "time_limit_ms": 1000, "memory_limit_mb": 256, "is_public": 1}
+    p = {
+        "id": "", "title": "", "source": "", "description": "", "input_spec": "", "output_spec": "",
+        "hint": "", "time_limit_ms": 1000, "memory_limit_mb": 256, "is_public": 1,
+        "category": "OFFICIAL", "is_special_judge": 0,
+        "validator_lang": "python3", "validator_code": "", "validator_filename": "",
+    }
     return render(request, conn, "admin/problem_form.html", p=p, is_new=True,
                   next_id=next_problem_id(conn))
 
@@ -80,7 +241,7 @@ def new_problem_form(request: Request, conn: sqlite3.Connection = Depends(get_db
 async def create_problem(request: Request, conn: sqlite3.Connection = Depends(get_db)):
     require_admin(request, conn)
     form = await request.form()
-    values, error = _problem_form_values(form)
+    values, error = await _problem_form_values(form)
     pid_raw = (form.get("id") or "").strip()
     with transaction(conn):
         pid = int(pid_raw) if pid_raw.isdigit() else next_problem_id(conn)
@@ -90,11 +251,13 @@ async def create_problem(request: Request, conn: sqlite3.Connection = Depends(ge
             ts = now()
             conn.execute(
                 "INSERT INTO problems (id, title, source, description, input_spec, output_spec, hint,"
-                " time_limit_ms, memory_limit_mb, is_public, created_at, updated_at)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                " time_limit_ms, memory_limit_mb, is_public, category, is_special_judge,"
+                " validator_lang, validator_code, validator_filename, created_at, updated_at)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (pid, values["title"], values["source"], values["description"], values["input_spec"],
                  values["output_spec"], values["hint"], values["time_limit_ms"], values["memory_limit_mb"],
-                 values["is_public"], ts, ts),
+                 values["is_public"], values["category"], values["is_special_judge"],
+                 values["validator_lang"], values["validator_code"], values["validator_filename"], ts, ts),
             )
     if error:
         flash(request, error, "error")
@@ -115,18 +278,21 @@ def edit_problem_form(request: Request, problem_id: int, conn: sqlite3.Connectio
 @router.post("/problems/{problem_id}/edit")
 async def edit_problem(request: Request, problem_id: int, conn: sqlite3.Connection = Depends(get_db)):
     require_admin(request, conn)
-    _get_problem(conn, problem_id)
+    existing = _get_problem(conn, problem_id)
     form = await request.form()
-    values, error = _problem_form_values(form)
+    values, error = await _problem_form_values(form, existing=existing)
     if error:
         flash(request, error, "error")
         values["id"] = problem_id
         return render(request, conn, "admin/problem_form.html", p=values, is_new=False)
     conn.execute(
         "UPDATE problems SET title=?, source=?, description=?, input_spec=?, output_spec=?, hint=?,"
-        " time_limit_ms=?, memory_limit_mb=?, is_public=?, updated_at=? WHERE id=?",
+        " time_limit_ms=?, memory_limit_mb=?, is_public=?, category=?, is_special_judge=?,"
+        " validator_lang=?, validator_code=?, validator_filename=?, validator_files_json=?, updated_at=? WHERE id=?",
         (values["title"], values["source"], values["description"], values["input_spec"], values["output_spec"],
-         values["hint"], values["time_limit_ms"], values["memory_limit_mb"], values["is_public"], now(), problem_id),
+         values["hint"], values["time_limit_ms"], values["memory_limit_mb"], values["is_public"],
+         values["category"], values["is_special_judge"], values["validator_lang"],
+         values["validator_code"], values["validator_filename"], values["validator_files_json"], now(), problem_id),
     )
     flash(request, "저장되었습니다.", "success")
     return RedirectResponse(f"/admin/problems/{problem_id}/edit", status_code=303)

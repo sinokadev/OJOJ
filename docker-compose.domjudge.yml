@@ -30,7 +30,9 @@ services:
     restart: unless-stopped
 
   judgehost:
-    image: domjudge/judgehost:9.0.1
+    build:
+      context: .
+      dockerfile: judge/Dockerfile.domjudge
     hostname: judgedaemon-0
     privileged: true
     cgroup: host

@@ -10,11 +10,11 @@ import re
 import secrets
 import sqlite3
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request, UploadFile
 from fastapi.responses import JSONResponse
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
 
-from .. import config, executables, judging, testcases
+from .. import config, executables, judging, problem_package, testcases
 from ..db import get_db, now, transaction
 
 security = HTTPBasic(auto_error=False)
@@ -227,7 +227,7 @@ async def fetch_work(request: Request, conn: sqlite3.Connection = Depends(get_db
         "output_limit": JUDGEHOST_CONFIG["output_storage_limit"],
         "compare_args": "",
         "combined_run_compare": False,
-        "hash": executables.get_immutable_hash(job["compare"]),
+        "hash": executables.get_immutable_hash(job["compare"], conn=conn),
     })
 
     tasks = []
@@ -295,15 +295,18 @@ def get_files_testcase(testcaseid: int, conn: sqlite3.Connection = Depends(get_d
 
 
 @router.get("/judgehosts/get_files/{kind}/{execid}")
-def get_files_executable(kind: str, execid: str):
-    script = executables.get_script(execid)
-    if script is None:
+def get_files_executable(kind: str, execid: str, conn: sqlite3.Connection = Depends(get_db)):
+    files = executables.get_files(execid, conn=conn)
+    if files is None:
         raise HTTPException(404, f"executable '{execid}' not found")
-    return [{
-        "filename": "run",
-        "content": base64.b64encode(script.encode("utf-8")).decode("ascii"),
-        "is_executable": True,
-    }]
+    return [
+        {
+            "filename": name,
+            "content": base64.b64encode(content).decode("ascii"),
+            "is_executable": is_exec,
+        }
+        for name, content, is_exec in files
+    ]
 
 
 @router.put("/judgehosts/update-judging/{hostname}/{judgingid}")
@@ -431,8 +434,8 @@ async def internal_error(request: Request, conn: sqlite3.Connection = Depends(ge
 
 
 @router.get("/executables/{execid}")
-def get_executable(execid: str):
-    res = executables.get_executable(execid)
+def get_executable(execid: str, conn: sqlite3.Connection = Depends(get_db)):
+    res = executables.get_executable(execid, conn=conn)
     if res is None:
         raise HTTPException(404, f"executable '{execid}' not found")
     data, _ = res
@@ -448,6 +451,40 @@ def testcase_file(testcaseid: int, kind: str, conn: sqlite3.Connection = Depends
         raise HTTPException(404, "testcase not found")
     data = testcases.read(tc["problem_id"], tc["id"], kind)
     return JSONResponse(base64.b64encode(data).decode("ascii"))
+
+
+@router.post("/contests/{cid}/problems")
+async def import_contest_problem(cid: str, request: Request, conn: sqlite3.Connection = Depends(get_db)):
+    """DOMjudge-compatible problem package (.zip) import endpoint."""
+    form = await request.form()
+    upload = form.get("zip") or form.get("package") or form.get("problem_zip")
+    if upload is None or not hasattr(upload, "read"):
+        raise HTTPException(400, "[패키지 검증] multipart 필드에 'zip' 파일이 필요합니다.")
+    raw_zip = await upload.read(config.MAX_ZIP_UPLOAD_BYTES + 1)
+    category = str(form.get("category") or "OFFICIAL").strip().upper()
+    is_public = str(form.get("is_public") or "1").strip().lower() not in ("0", "false", "no")
+    raw_pid = str(form.get("problem") or form.get("problem_id") or "").strip()
+    pid_override = int(raw_pid) if raw_pid.isdigit() else None
+    try:
+        res = problem_package.import_package(
+            conn,
+            raw_zip,
+            category=category,
+            is_public=is_public,
+            problem_id=pid_override,
+        )
+    except problem_package.PackageImportError as e:
+        return JSONResponse({"code": 400, "stage": e.stage, "message": str(e)}, status_code=400)
+    return {
+        "problem_id": res["problem_id"],
+        "title": res["title"],
+        "category": res["category"],
+        "is_special_judge": res["is_special_judge"],
+        "compare_script_id": res["compare_script_id"],
+        "sample_count": res["sample_count"],
+        "secret_count": res["secret_count"],
+        "messages": res["warnings"],
+    }
 
 
 @router.get("/contests/{cid}/submissions/{submitid}/source-code")

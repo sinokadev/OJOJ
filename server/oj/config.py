@@ -138,12 +138,24 @@ def get_tz() -> tzinfo:
         return timezone.utc
 FIRST_PROBLEM_ID = 1000
 MAX_SOURCE_BYTES = 64 * 1024
+MAX_VALIDATOR_BYTES = 256 * 1024
 MAX_TESTCASE_FILE_BYTES = 32 * 1024 * 1024  # 32 MB per uploaded testcase file
 MAX_ZIP_UPLOAD_BYTES = 100 * 1024 * 1024  # 100 MB compressed ZIP upload
 MAX_ZIP_UNCOMPRESSED_BYTES = 256 * 1024 * 1024  # 256 MB total uncompressed ZIP contents
 MAX_ZIP_FILES = 500
 DEFAULT_OUTPUT_LIMIT_KB = 64 * 1024  # 64 MB
 ARCHIVE_CID = 1  # pseudo contest id used in the DOMjudge compatible API
+
+PROBLEM_CATEGORIES: dict[str, dict] = {
+    "OFFICIAL": {"label": "공식", "full_label": "공식 문제"},
+    "UNOFFICIAL": {"label": "번외", "full_label": "번외 문제"},
+}
+
+VALIDATOR_LANGS: dict[str, dict] = {
+    "python3": {"name": "Python 3", "ext": ".py"},
+    "cpp17": {"name": "C++17", "ext": ".cpp"},
+    "sh": {"name": "Shell (sh)", "ext": ".sh"},
+}
 
 # langid -> settings. maxruntime = time_limit * time_factor + time_extra
 LANGUAGES: dict[str, dict] = {

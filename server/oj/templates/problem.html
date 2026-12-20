@@ -2,7 +2,16 @@
 {% block title %}{{ p.id }}번: {{ p.title }} - {{ site_name }}{% endblock %}
 {% block content %}
 <div class="problem-head">
-  <h1>{{ p.id }}번 · {{ p.title }} {% if not p.is_public %}<span class="tag">비공개</span>{% endif %}</h1>
+  <h1>
+    {{ p.id }}번 · {{ p.title }}
+    {% if p.category == 'UNOFFICIAL' %}
+      <span class="tag tag-unofficial">번외</span>
+    {% else %}
+      <span class="tag tag-official">공식</span>
+    {% endif %}
+    {% if p.is_special_judge %}<span class="tag tag-spj">스페셜 저지</span>{% endif %}
+    {% if not p.is_public %}<span class="tag">비공개</span>{% endif %}
+  </h1>
   <div class="actions">
     <a class="btn btn-primary" href="/problems/{{ p.id }}/submit">제출</a>
     <a class="btn" href="/submissions?problem_id={{ p.id }}">채점 현황</a>

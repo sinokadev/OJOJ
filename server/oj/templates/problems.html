@@ -1,14 +1,26 @@
 {% extends "base.html" %}
-{% from "_macros.html" import pagination %}
+{% from "_macros.html" import pagination, problem_link with context %}
 {% block title %}문제 - {{ site_name }}{% endblock %}
 {% block content %}
 <div class="page-head">
   <h1>문제</h1>
   <form method="get" action="/problems" class="search">
+    {% if category %}<input type="hidden" name="category" value="{{ category }}">{% endif %}
     <input type="text" name="q" value="{{ q }}" placeholder="번호, 제목, 출처 검색">
     <button>검색</button>
   </form>
 </div>
+<nav class="tabs" aria-label="문제 구분 필터">
+  <a class="tab {% if not category %}active{% endif %}" href="/problems{% if q_only %}?{{ q_only }}{% endif %}">
+    전체 <span class="tab-count">{{ counts.ALL }}</span>
+  </a>
+  <a class="tab {% if category == 'OFFICIAL' %}active{% endif %}" href="/problems?category=OFFICIAL{% if q_only %}&{{ q_only }}{% endif %}">
+    공식 <span class="tab-count">{{ counts.OFFICIAL }}</span>
+  </a>
+  <a class="tab {% if category == 'UNOFFICIAL' %}active{% endif %}" href="/problems?category=UNOFFICIAL{% if q_only %}&{{ q_only }}{% endif %}">
+    번외 <span class="tab-count">{{ counts.UNOFFICIAL }}</span>
+  </a>
+</nav>
 <table class="table">
   <thead>
     <tr><th class="num">문제</th><th>제목</th><th>출처</th><th class="num">맞힌 사람</th><th class="num">제출</th><th class="num">정답 비율</th></tr>
@@ -16,11 +28,13 @@
   <tbody>
   {% for p in problems %}
     <tr class="{% if p.my %}my-{{ p.my }}{% endif %}">
-      <td class="num"><a href="/problems/{{ p.id }}">{{ p.id }}</a></td>
+      <td class="num">{{ problem_link(p.id) }}</td>
       <td>
-        <a href="/problems/{{ p.id }}">{{ p.title }}</a>
+        {{ problem_link(p.id, p.title) }}
+        {% if p.category == 'UNOFFICIAL' %}<span class="tag tag-unofficial">번외</span>{% endif %}
+        {% if p.is_special_judge %}<span class="tag tag-spj">스페셜 저지</span>{% endif %}
         {% if not p.is_public %}<span class="tag">비공개</span>{% endif %}
-        {% if p.my == 'solved' %}<span class="tag tag-ac">해결</span>{% elif p.my == 'tried' %}<span class="tag tag-wa">시도</span>{% endif %}
+        {% if p.my == 'solved' %}<span class="tag tag-ac">해결</span>{% elif p.my == 'tried' %}<span class="tag tag-wa">실패</span>{% endif %}
       </td>
       <td class="muted">{{ p.source }}</td>
       <td class="num"><a href="/submissions?problem_id={{ p.id }}&result=AC">{{ p.solved_users }}</a></td>
@@ -32,5 +46,5 @@
   {% endfor %}
   </tbody>
 </table>
-{{ pagination(pg, "/problems", ("q=" ~ q) if q else "") }}
+{{ pagination(pg, "/problems", query) }}
 {% endblock %}
