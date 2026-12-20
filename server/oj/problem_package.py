@@ -46,7 +46,20 @@ _STATEMENT_DIRS = (
     "problem_statements/",
 )
 _STATEMENT_ROOT_PREFIXES = ("problem.", "problem-", "problem_", "statement.", "statement-", "statement_")
-_STATEMENT_SKIP_PREFIXES = ("solution", "editorial", "header", "preamble", "macro", "template", "readme")
+_STATEMENT_SKIP_PREFIXES = (
+    "solution",
+    "editorial",
+    "header",
+    "preamble",
+    "macro",
+    "template",
+    "readme",
+    "problem-slide",
+    "problem_slide",
+    "slide",
+    "figure",
+    "sample",
+)
 _OUTPUT_VALIDATOR_DIRS = ("output_validators/", "output_validator/")
 
 _CONTEST_META_YAML_NAMES = ("contest.yaml", "contest.yml")
@@ -1336,22 +1349,27 @@ def _clean_latex_inline(
                 cur = opt[1]
             a_width = _read_braced_arg(src, cur)
             a_file = _read_braced_arg(src, a_width[1]) if a_width is not None else None
-            a_cap = _read_braced_arg(src, a_file[1]) if a_file is not None else None
-            if a_cap is None:
+            if a_file is None:
                 out.append(src[pos : m.end()])
                 pos = m.end()
                 continue
+            # Third {caption} argument is optional in Kattis \illustration{width}{file}[{caption}]
+            a_cap = _read_braced_arg(src, a_file[1])
             out.append(src[pos : m.start()])
             file_ref = a_file[0].strip()
-            cap_raw = _restore_math_in(a_cap[0])
-            cap_md = _clean_latex_inline(cap_raw, resolver=resolver, fig_state=fig_state, is_caption=True)
+            cap_md = ""
+            if a_cap is not None:
+                cap_raw = _restore_math_in(a_cap[0])
+                cap_md = _clean_latex_inline(cap_raw, resolver=resolver, fig_state=fig_state, is_caption=True)
+                pos = a_cap[1]
+            else:
+                pos = a_file[1]
             img_refs: list[tuple[str | None, bool, str]] = []
             if resolver is not None and file_ref:
                 fname, is_img = resolver.resolve(file_ref)
                 if fname:
                     img_refs.append((fname, is_img, file_ref))
             out.append(_stash_block(_format_figure_markdown(img_refs, cap_md)))
-            pos = a_cap[1]
         return "".join(out)
 
     text = _replace_illustrations(text)
@@ -1572,6 +1590,12 @@ def _clean_latex_inline(
         )
         if text == prev:
             break
+
+    # Convert inline LaTeX sectioning commands (e.g. \subsection*{Explanation...} inside BAPCtools statements)
+    if not is_caption:
+        text = re.sub(r"\\section\*?\{([^{}]*)\}", lambda m: f"\n\n### {m.group(1).strip()}\n\n", text)
+        text = re.sub(r"\\subsection\*?\{([^{}]*)\}", lambda m: f"\n\n#### {m.group(1).strip()}\n\n", text)
+        text = re.sub(r"\\subsubsection\*?\{([^{}]*)\}", lambda m: f"\n\n##### {m.group(1).strip()}\n\n", text)
 
     # 9. Escaped punctuation & special LaTeX symbols (outside math and code)
     text = re.sub(r"\\textcopyright(?:\{\})?", "©", text)
@@ -2029,7 +2053,12 @@ def _extract_pdf_statement(pdf_bytes: bytes) -> tuple[str, str, str, str, str] |
     return parsed
 
 
-def _pick_preferred_statement(files: dict[str, bytes], exts: tuple[str, ...]) -> tuple[str, bytes] | None:
+def _pick_preferred_statement(
+    files: dict[str, bytes],
+    exts: tuple[str, ...],
+    *,
+    require_statement_name: bool = False,
+) -> tuple[str, bytes] | None:
     """Find the best statement file matching `exts` across statement/, problem_statement/, and problem root."""
     dir_candidates: list[str] = []
     root_candidates: list[str] = []
@@ -2038,19 +2067,25 @@ def _pick_preferred_statement(files: dict[str, bytes], exts: tuple[str, ...]) ->
         pl = path.lower()
         if not any(pl.endswith(ext) for ext in exts):
             continue
+        name = pl.rsplit("/", 1)[-1]
         if any(pl.startswith(d) for d in _STATEMENT_DIRS):
+            if require_statement_name and not any(name.startswith(pref) for pref in _STATEMENT_ROOT_PREFIXES):
+                continue
             dir_candidates.append(path)
         elif "/" not in pl and any(pl.startswith(pref) for pref in _STATEMENT_ROOT_PREFIXES):
             root_candidates.append(path)
 
-    # Filter out auxiliary files (solution.tex, header.tex, etc.) when actual statement files exist
+    # Filter out auxiliary files (solution.tex, problem-slide.tex, figure.pdf, etc.)
     def _is_aux(path: str) -> bool:
         name = path.rsplit("/", 1)[-1].lower()
         return any(name.startswith(pref) for pref in _STATEMENT_SKIP_PREFIXES)
 
     all_candidates = dir_candidates + root_candidates
     non_aux = [p for p in all_candidates if not _is_aux(p)]
-    candidates = non_aux if non_aux else all_candidates
+    if require_statement_name:
+        candidates = non_aux
+    else:
+        candidates = non_aux if non_aux else all_candidates
     if not candidates:
         return None
 
@@ -2471,7 +2506,7 @@ def _parse_package_files(
     tex_pick = _pick_preferred_statement(raw_files, (".tex",))
     html_pick = _pick_preferred_statement(raw_files, (".html", ".htm"))
     txt_pick = _pick_preferred_statement(raw_files, (".txt",))
-    pdf_pick = _pick_preferred_statement(raw_files, (".pdf",))
+    pdf_pick = _pick_preferred_statement(raw_files, (".pdf",), require_statement_name=True)
 
     if md_pick is not None:
         md_resolver = _StatementAssetResolver(raw_files, statement_path=md_pick[0])
@@ -3036,6 +3071,7 @@ def _import_parsed_package(
     category: str,
     is_public: bool,
     problem_id: int | None = None,
+    author: str = "",
     prefer_pdf: bool = False,
 ) -> dict:
     """Atomically insert a single ParsedPackage into DB, testcase store, and judgehost executable store."""
@@ -3072,15 +3108,16 @@ def _import_parsed_package(
 
             ts = now()
             conn.execute(
-                "INSERT INTO problems (id, title, source, description, input_spec, output_spec, hint,"
+                "INSERT INTO problems (id, title, source, author, description, input_spec, output_spec, hint,"
                 " time_limit_ms, memory_limit_mb, is_public, category, is_special_judge, is_interactive, pass_limit,"
                 " validator_lang, validator_code, validator_filename, validator_files_json,"
                 " statement_pdf, prefer_pdf, created_at, updated_at)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     pid,
                     pkg.title,
                     pkg.source,
+                    (author or "").strip(),
                     description,
                     input_spec,
                     output_spec,
@@ -3163,6 +3200,7 @@ def import_package(
     is_public: bool = True,
     problem_id: int | None = None,
     source_override: str = "",
+    author_override: str = "",
     prefer_pdf: bool = False,
 ) -> dict:
     """Parse and atomically import a single ICPC/DOMjudge package into DB and judgehost executable store."""
@@ -3172,7 +3210,13 @@ def import_package(
 
     pkg = parse_package_zip(raw_zip, source_override=source_override)
     return _import_parsed_package(
-        conn, pkg, category=cat, is_public=is_public, problem_id=problem_id, prefer_pdf=prefer_pdf
+        conn,
+        pkg,
+        category=cat,
+        is_public=is_public,
+        problem_id=problem_id,
+        author=author_override,
+        prefer_pdf=prefer_pdf,
     )
 
 
@@ -3183,6 +3227,7 @@ def import_contest_package(
     category: str = "OFFICIAL",
     is_public: bool = True,
     source_override: str = "",
+    author_override: str = "",
     stop_on_error: bool = False,
     filename: str = "",
     prefer_pdf: bool = False,
@@ -3206,7 +3251,12 @@ def import_contest_package(
     for pkg in contest.problems:
         try:
             res = _import_parsed_package(
-                conn, pkg, category=cat, is_public=is_public, prefer_pdf=prefer_pdf
+                conn,
+                pkg,
+                category=cat,
+                is_public=is_public,
+                author=author_override,
+                prefer_pdf=prefer_pdf,
             )
             res["id"] = pkg.problem_key
             res["label"] = pkg.label

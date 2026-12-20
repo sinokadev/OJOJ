@@ -916,6 +916,103 @@ class PartialFailureAndRollbackTests(_TempDBTestCase):
             web_routes.problem_statement_pdf(_req(f"/problems/{pid}/statement.pdf"), pid, download=0, conn=self.conn)
         self.assertEqual(ctx.exception.status_code, 404)
 
+    def test_kattis_2arg_illustration_slide_skip_and_figure_pdf_not_statement(self) -> None:
+        tex = (
+            "\\problemname{Instagraph}\n\n"
+            "\\illustration{0.25}{logo.png}\n\n"
+            "Main body.\n\n"
+            "\\begin{Input}\nOne integer $n$.\n\\end{Input}\n\n"
+            "\\begin{Output}\nPrint answer.\n\\end{Output}\n\n"
+            "\\subsection*{Explanation of Sample 1}\nSample details.\n"
+        )
+        raw_zip = _make_zip(
+            {
+                "problem.yaml": "name: Instagraph\n",
+                "problem_statement/problem-slide.en.tex": "\\problemname{Slide Only}\nShort slide.\n",
+                "problem_statement/problem.en.tex": tex,
+                "problem_statement/logo.png": b"\x89PNG\r\n\x1a\nfake",
+                "problem_statement/signs.pdf": b"%PDF-1.4\n%%EOF\n",
+                "data/sample/1.in": "1\n",
+                "data/sample/1.ans": "1\n",
+            }
+        )
+        res = problem_package.import_package(self.conn, raw_zip, is_public=True, prefer_pdf=True)
+        pid = res["problem_id"]
+        # Figure PDF (signs.pdf) must NOT be treated as statement_pdf
+        self.assertFalse(res["has_pdf"])
+        self.assertFalse(res["prefer_pdf"])
+        row = self.conn.execute("SELECT * FROM problems WHERE id = ?", (pid,)).fetchone()
+        self.assertEqual(row["statement_pdf"], "")
+        # problem.en.tex must beat problem-slide.en.tex
+        self.assertIn("Main body.", row["description"])
+        self.assertNotIn("Short slide.", row["description"])
+        # 2-arg \illustration must resolve cleanly without leaking LaTeX
+        self.assertNotIn("\\illustration", row["description"])
+        self.assertIn(f"/problems/{pid}/assets/logo.png", row["description"])
+        # \subsection* in post-Output hint must convert to Markdown heading
+        self.assertIn("#### Explanation of Sample 1", row["hint"])
+        self.assertNotIn("\\subsection", row["hint"])
+
+    def test_problem_author_links_profile_and_hides_when_empty(self) -> None:
+        self.conn.execute(
+            "INSERT INTO users (username, password_hash, is_admin, created_at) VALUES (?, ?, 0, ?)",
+            ("Sinoka", "x", db.now()),
+        )
+        self.conn.execute(
+            "INSERT INTO users (username, password_hash, is_admin, created_at) VALUES (?, ?, 0, ?)",
+            ("OtherUser", "x", db.now()),
+        )
+        ts = db.now()
+        self.conn.execute(
+            "INSERT INTO problems (id, title, source, author, description, input_spec, output_spec, hint,"
+            " time_limit_ms, memory_limit_mb, is_public, created_at, updated_at)"
+            " VALUES (2001, 'No Author Prob', '', '', 'desc', 'in', 'out', '', 1000, 256, 1, ?, ?)",
+            (ts, ts),
+        )
+        self.conn.execute(
+            "INSERT INTO problems (id, title, source, author, description, input_spec, output_spec, hint,"
+            " time_limit_ms, memory_limit_mb, is_public, created_at, updated_at)"
+            " VALUES (2002, 'With Author Prob', '', 'sinoka, GuestSetter', 'desc', 'in', 'out', '', 1000, 256, 1, ?, ?)",
+            (ts, ts),
+        )
+
+        def _req(path: str) -> Request:
+            return Request(
+                {
+                    "type": "http",
+                    "asgi": {"version": "3.0"},
+                    "http_version": "1.1",
+                    "method": "GET",
+                    "scheme": "http",
+                    "path": path,
+                    "raw_path": path.encode(),
+                    "query_string": b"",
+                    "headers": [],
+                    "session": {},
+                }
+            )
+
+        # Empty author -> "출제자" section is completely hidden
+        resp_empty = web_routes.problem_detail(_req("/problems/2001"), 2001, conn=self.conn)
+        body_empty = resp_empty.body.decode("utf-8")
+        self.assertNotIn("<h2>출제자</h2>", body_empty)
+
+        # Existing user (case-insensitive) gets canonical profile link; non-existing user is plain text
+        resp_auth = web_routes.problem_detail(_req("/problems/2002"), 2002, conn=self.conn)
+        body_auth = resp_auth.body.decode("utf-8")
+        self.assertIn("<h2>출제자</h2>", body_auth)
+        self.assertIn('<a href="/users/Sinoka">Sinoka</a>', body_auth)
+        self.assertIn("GuestSetter", body_auth)
+        self.assertNotIn('/users/GuestSetter', body_auth)
+
+        # Author's profile shows "출제한 문제", while user with no authored problems hides it
+        prof_sinoka = web_routes.user_profile(_req("/users/Sinoka"), "Sinoka", conn=self.conn).body.decode("utf-8")
+        self.assertIn("<h2>출제한 문제</h2>", prof_sinoka)
+        self.assertIn("/problems/2002", prof_sinoka)
+
+        prof_other = web_routes.user_profile(_req("/users/OtherUser"), "OtherUser", conn=self.conn).body.decode("utf-8")
+        self.assertNotIn("<h2>출제한 문제</h2>", prof_other)
+
 
 class AdminImportRouteTests(_TempDBTestCase):
     def setUp(self) -> None:

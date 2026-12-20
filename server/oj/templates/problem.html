@@ -106,6 +106,16 @@
   <div class="md markdown-body">{{ html.hint | safe }}</div>
   {% endif %}
 
+  {% if authors %}
+  <h2>출제자</h2>
+  <p>
+    {%- for a in authors -%}
+      {%- if a.url %}<a href="{{ a.url }}">{{ a.name }}</a>{% else %}{{ a.name }}{% endif -%}
+      {%- if not loop.last %}, {% endif -%}
+    {%- endfor -%}
+  </p>
+  {% endif %}
+
   {% if p.source %}
   <h2>출처</h2>
   <p>{{ p.source }}</p>

@@ -27,6 +27,7 @@ CREATE TABLE IF NOT EXISTS problems (
     id                 INTEGER PRIMARY KEY,
     title              TEXT NOT NULL,
     source             TEXT NOT NULL DEFAULT '',
+    author             TEXT NOT NULL DEFAULT '',
     description        TEXT NOT NULL DEFAULT '',
     input_spec         TEXT NOT NULL DEFAULT '',
     output_spec        TEXT NOT NULL DEFAULT '',

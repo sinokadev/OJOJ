@@ -171,6 +171,12 @@ def _m007_problem_statement_pdf(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE problems ADD COLUMN prefer_pdf INTEGER NOT NULL DEFAULT 0")
 
 
+def _m008_problem_author(conn: sqlite3.Connection) -> None:
+    cols = _table_columns(conn, "problems")
+    if "author" not in cols:
+        conn.execute("ALTER TABLE problems ADD COLUMN author TEXT NOT NULL DEFAULT ''")
+
+
 MIGRATIONS: list[tuple[str, str, Callable[[sqlite3.Connection], None]]] = [
     ("001", "user_profile_columns", _m001_user_profile_columns),
     ("002", "problem_category_and_special_judge", _m002_problem_category_and_special_judge),
@@ -179,6 +185,7 @@ MIGRATIONS: list[tuple[str, str, Callable[[sqlite3.Connection], None]]] = [
     ("005", "problem_pass_limit", _m005_problem_pass_limit),
     ("006", "problem_interactive", _m006_problem_interactive),
     ("007", "problem_statement_pdf", _m007_problem_statement_pdf),
+    ("008", "problem_author", _m008_problem_author),
 ]
 
 

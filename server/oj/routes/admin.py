@@ -18,7 +18,25 @@ from ..templating import render
 
 router = APIRouter(prefix="/admin", dependencies=[Depends(verify_csrf)])
 
-PROBLEM_FIELDS = ("title", "source", "description", "input_spec", "output_spec", "hint")
+PROBLEM_FIELDS = ("title", "source", "author", "description", "input_spec", "output_spec", "hint")
+
+
+def _normalize_authors(raw: str) -> str:
+    names: list[str] = []
+    seen: set[str] = set()
+    for part in (raw or "").split(","):
+        cleaned = part.strip()
+        if not cleaned:
+            continue
+        key = cleaned.lower()
+        if key not in seen:
+            seen.add(key)
+            names.append(cleaned)
+    return ", ".join(names)
+
+
+def _all_usernames(conn: sqlite3.Connection) -> list[str]:
+    return [r["username"] for r in conn.execute("SELECT username FROM users ORDER BY username COLLATE NOCASE")]
 
 
 def _get_problem(conn: sqlite3.Connection, problem_id: int) -> sqlite3.Row:
@@ -103,6 +121,7 @@ async def _problem_form_values(form, existing: sqlite3.Row | None = None) -> tup
     values = {k: (form.get(k) or "").replace("\r\n", "\n") for k in PROBLEM_FIELDS}
     values["title"] = values["title"].strip()
     values["source"] = values["source"].strip()
+    values["author"] = _normalize_authors(values["author"])
     values["is_public"] = 1 if form.get("is_public") else 0
     category = (form.get("category") or "OFFICIAL").strip().upper()
     values["category"] = category if category in config.PROBLEM_CATEGORIES else "OFFICIAL"
@@ -208,7 +227,8 @@ def import_problem_form(request: Request, conn: sqlite3.Connection = Depends(get
         conn,
         "admin/problem_import.html",
         next_id=next_problem_id(conn),
-        form_data={"id": "", "source": "", "category": "OFFICIAL", "is_public": True, "prefer_pdf": True},
+        usernames=_all_usernames(conn),
+        form_data={"id": "", "source": "", "author": "", "category": "OFFICIAL", "is_public": True, "prefer_pdf": True},
         contest_result=None,
     )
 
@@ -220,12 +240,14 @@ async def import_problem_package(request: Request, conn: sqlite3.Connection = De
     form = await request.form()
     pid_raw = str(form.get("id") or "").strip()
     source_override = str(form.get("source") or "").strip()
+    author_override = _normalize_authors(str(form.get("author") or ""))
     category = str(form.get("category") or "OFFICIAL").strip().upper()
     is_public = bool(form.get("is_public"))
     prefer_pdf = bool(form.get("prefer_pdf"))
     form_data = {
         "id": pid_raw,
         "source": source_override,
+        "author": author_override,
         "category": category,
         "is_public": is_public,
         "prefer_pdf": prefer_pdf,
@@ -251,6 +273,7 @@ async def import_problem_package(request: Request, conn: sqlite3.Connection = De
             conn,
             "admin/problem_import.html",
             next_id=next_problem_id(conn),
+            usernames=_all_usernames(conn),
             form_data=form_data,
             contest_result=None,
         )
@@ -269,6 +292,7 @@ async def import_problem_package(request: Request, conn: sqlite3.Connection = De
                 category=category,
                 is_public=is_public,
                 source_override=source_override,
+                author_override=author_override,
                 stop_on_error=False,
                 filename=upload.filename or "",
                 prefer_pdf=prefer_pdf,
@@ -291,6 +315,7 @@ async def import_problem_package(request: Request, conn: sqlite3.Connection = De
                 conn,
                 "admin/problem_import.html",
                 next_id=next_problem_id(conn),
+                usernames=_all_usernames(conn),
                 form_data=form_data,
                 contest_result=None,
             )
@@ -315,6 +340,7 @@ async def import_problem_package(request: Request, conn: sqlite3.Connection = De
             conn,
             "admin/problem_import.html",
             next_id=next_problem_id(conn),
+            usernames=_all_usernames(conn),
             form_data=form_data,
             contest_result=res,
         )
@@ -340,6 +366,7 @@ async def import_problem_package(request: Request, conn: sqlite3.Connection = De
                 conn,
                 "admin/problem_import.html",
                 next_id=next_problem_id(conn),
+                usernames=_all_usernames(conn),
                 form_data=form_data,
                 contest_result=None,
             )
@@ -353,6 +380,7 @@ async def import_problem_package(request: Request, conn: sqlite3.Connection = De
             is_public=is_public,
             problem_id=pid_override,
             source_override=source_override,
+            author_override=author_override,
             prefer_pdf=prefer_pdf,
         )
     except problem_package.PackageImportError as e:
@@ -373,6 +401,7 @@ async def import_problem_package(request: Request, conn: sqlite3.Connection = De
             conn,
             "admin/problem_import.html",
             next_id=next_problem_id(conn),
+            usernames=_all_usernames(conn),
             form_data=form_data,
             contest_result=None,
         )
@@ -406,14 +435,14 @@ async def import_problem_package(request: Request, conn: sqlite3.Connection = De
 def new_problem_form(request: Request, conn: sqlite3.Connection = Depends(get_db)):
     require_admin(request, conn)
     p = {
-        "id": "", "title": "", "source": "", "description": "", "input_spec": "", "output_spec": "",
+        "id": "", "title": "", "source": "", "author": "", "description": "", "input_spec": "", "output_spec": "",
         "hint": "", "time_limit_ms": 1000, "memory_limit_mb": 256, "is_public": 1,
         "category": "OFFICIAL", "is_special_judge": 0, "is_interactive": 0, "pass_limit": 1,
         "validator_lang": "python3", "validator_code": "", "validator_filename": "",
         "statement_pdf": "", "prefer_pdf": 0,
     }
     return render(request, conn, "admin/problem_form.html", p=p, is_new=True,
-                  next_id=next_problem_id(conn))
+                  next_id=next_problem_id(conn), usernames=_all_usernames(conn))
 
 
 @router.post("/problems/new")
@@ -431,11 +460,11 @@ async def create_problem(request: Request, conn: sqlite3.Connection = Depends(ge
                 values["statement_pdf"] = assets.save_asset(pid, values["_pdf_upload_name"], values["_pdf_upload_bytes"])
             ts = now()
             conn.execute(
-                "INSERT INTO problems (id, title, source, description, input_spec, output_spec, hint,"
+                "INSERT INTO problems (id, title, source, author, description, input_spec, output_spec, hint,"
                 " time_limit_ms, memory_limit_mb, is_public, category, is_special_judge, is_interactive, pass_limit,"
                 " validator_lang, validator_code, validator_filename, statement_pdf, prefer_pdf, created_at, updated_at)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (pid, values["title"], values["source"], values["description"], values["input_spec"],
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (pid, values["title"], values["source"], values["author"], values["description"], values["input_spec"],
                  values["output_spec"], values["hint"], values["time_limit_ms"], values["memory_limit_mb"],
                  values["is_public"], values["category"], values["is_special_judge"], values["is_interactive"],
                  values["pass_limit"], values["validator_lang"], values["validator_code"],
@@ -445,7 +474,7 @@ async def create_problem(request: Request, conn: sqlite3.Connection = Depends(ge
         flash(request, error, "error")
         values["id"] = pid_raw
         return render(request, conn, "admin/problem_form.html", p=values, is_new=True,
-                      next_id=next_problem_id(conn))
+                      next_id=next_problem_id(conn), usernames=_all_usernames(conn))
     flash(request, f"{pid}번 문제가 등록되었습니다. 테스트케이스를 추가해 주세요.", "success")
     return RedirectResponse(f"/admin/problems/{pid}/testcases", status_code=303)
 
@@ -454,7 +483,7 @@ async def create_problem(request: Request, conn: sqlite3.Connection = Depends(ge
 def edit_problem_form(request: Request, problem_id: int, conn: sqlite3.Connection = Depends(get_db)):
     require_admin(request, conn)
     p = _get_problem(conn, problem_id)
-    return render(request, conn, "admin/problem_form.html", p=p, is_new=False)
+    return render(request, conn, "admin/problem_form.html", p=p, is_new=False, usernames=_all_usernames(conn))
 
 
 @router.post("/problems/{problem_id}/edit")
@@ -466,7 +495,7 @@ async def edit_problem(request: Request, problem_id: int, conn: sqlite3.Connecti
     if error:
         flash(request, error, "error")
         values["id"] = problem_id
-        return render(request, conn, "admin/problem_form.html", p=values, is_new=False)
+        return render(request, conn, "admin/problem_form.html", p=values, is_new=False, usernames=_all_usernames(conn))
     old_pdf = (existing["statement_pdf"] or "") if "statement_pdf" in existing.keys() else ""
     if values["_pdf_upload_bytes"] is not None:
         saved_pdf = assets.save_asset(problem_id, values["_pdf_upload_name"], values["_pdf_upload_bytes"])
@@ -482,11 +511,11 @@ async def edit_problem(request: Request, problem_id: int, conn: sqlite3.Connecti
         values["statement_pdf"] = ""
         values["prefer_pdf"] = 0
     conn.execute(
-        "UPDATE problems SET title=?, source=?, description=?, input_spec=?, output_spec=?, hint=?,"
+        "UPDATE problems SET title=?, source=?, author=?, description=?, input_spec=?, output_spec=?, hint=?,"
         " time_limit_ms=?, memory_limit_mb=?, is_public=?, category=?, is_special_judge=?, is_interactive=?, pass_limit=?,"
         " validator_lang=?, validator_code=?, validator_filename=?, validator_files_json=?,"
         " statement_pdf=?, prefer_pdf=?, updated_at=? WHERE id=?",
-        (values["title"], values["source"], values["description"], values["input_spec"], values["output_spec"],
+        (values["title"], values["source"], values["author"], values["description"], values["input_spec"], values["output_spec"],
          values["hint"], values["time_limit_ms"], values["memory_limit_mb"], values["is_public"],
          values["category"], values["is_special_judge"], values["is_interactive"], values["pass_limit"],
          values["validator_lang"], values["validator_code"], values["validator_filename"],

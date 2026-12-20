@@ -17,6 +17,12 @@
   <label>출처 (선택) <span class="muted small">(비워두면 contest.yaml / problem.yaml / 파일명에서 자동 추출 · 입력 시 모든 문제에 일괄 적용)</span>
     <input type="text" name="source" value="{{ form_data.source or '' }}" placeholder="예: NWERC 2025">
   </label>
+  <label>출제자 (선택) <span class="muted small">(닉네임 입력 시 프로필 링크 연결, 여러 명은 쉼표로 구분 · 비워두면 표시되지 않음)</span>
+    <input type="text" name="author" value="{{ form_data.author or '' }}" list="author-usernames" placeholder="예: admin">
+  </label>
+  <datalist id="author-usernames">
+    {% for uname in usernames %}<option value="{{ uname }}">{% endfor %}
+  </datalist>
   <div class="row">
     <label>문제 구분
       <select name="category">

@@ -106,6 +106,20 @@
   </div>
 </section>
 
+{% if authored %}
+<section class="profile-section">
+  <div class="section-head">
+    <h2>출제한 문제</h2>
+    <span class="muted small">{{ authored | length }}문제</span>
+  </div>
+  <div class="problem-list-box">
+    <div class="problem-links">
+      {% for p in authored %}{{ problem_link(p.id, title=p.id ~ '번: ' ~ p.title, extra_class='plink') }}{% endfor %}
+    </div>
+  </div>
+</section>
+{% endif %}
+
 <section class="profile-section">
   <div class="section-head">
     <h2>사용한 언어</h2>

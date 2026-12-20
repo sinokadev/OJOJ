@@ -7,7 +7,7 @@ import math
 import re
 import sqlite3
 from datetime import date, datetime, timedelta
-from urllib.parse import urlencode
+from urllib.parse import quote, urlencode
 
 from fastapi import APIRouter, Depends, Form, HTTPException, Request
 from fastapi.responses import JSONResponse, RedirectResponse, Response
@@ -93,6 +93,32 @@ def can_view_source(user, sub) -> bool:
     return bool(user and (user["is_admin"] or user["id"] == sub["user_id"]))
 
 
+def parse_author_names(raw: str | None) -> list[str]:
+    names: list[str] = []
+    seen: set[str] = set()
+    for part in (raw or "").split(","):
+        cleaned = part.strip()
+        if not cleaned:
+            continue
+        key = cleaned.lower()
+        if key not in seen:
+            seen.add(key)
+            names.append(cleaned)
+    return names
+
+
+def resolve_problem_authors(conn: sqlite3.Connection, raw: str | None) -> list[dict]:
+    authors: list[dict] = []
+    for name in parse_author_names(raw):
+        row = conn.execute("SELECT username FROM users WHERE username = ?", (name,)).fetchone()
+        if row is not None:
+            uname = row["username"]
+            authors.append({"name": uname, "url": f"/users/{quote(uname, safe='')}"})
+        else:
+            authors.append({"name": name, "url": None})
+    return authors
+
+
 # --------------------------------------------------------------------------- problems
 
 
@@ -110,8 +136,8 @@ def problem_list(request: Request, page: int = 1, q: str = "", category: str = "
         base_where.append("p.is_public = 1")
     q = q.strip()
     if q:
-        base_where.append("(p.title LIKE ? OR p.source LIKE ? OR CAST(p.id AS TEXT) = ?)")
-        base_params += [f"%{q}%", f"%{q}%", q]
+        base_where.append("(p.title LIKE ? OR p.source LIKE ? OR p.author LIKE ? OR CAST(p.id AS TEXT) = ?)")
+        base_params += [f"%{q}%", f"%{q}%", f"%{q}%", q]
 
     cat = category.strip().upper()
     if cat not in config.PROBLEM_CATEGORIES:
@@ -218,12 +244,14 @@ def problem_detail(request: Request, problem_id: int, view: str = "", conn: sqli
         show_pdf = prefer_pdf or (not has_md)
 
     html = {k: render_markdown(p[k]) for k in ("description", "input_spec", "output_spec", "hint")}
+    authors = resolve_problem_authors(conn, p["author"] if "author" in p.keys() else "")
     return render(
         request,
         conn,
         "problem.html",
         p=p,
         html=html,
+        authors=authors,
         samples=samples,
         has_pdf=has_pdf,
         has_md=has_md,
@@ -667,6 +695,15 @@ def user_profile(request: Request, username: str, conn: sqlite3.Connection = Dep
     avatar = gravatar_url(profile["email"], profile["username"], size=180)
     is_me = bool(me and me["id"] == profile["id"])
 
+    target_author = profile["username"].lower()
+    authored_candidates = conn.execute(
+        f"SELECT p.id, p.title, p.author FROM problems p WHERE p.author != '' {public_filter} ORDER BY p.id"
+    ).fetchall()
+    authored = [
+        r for r in authored_candidates
+        if any(a.lower() == target_author for a in parse_author_names(r["author"]))
+    ]
+
     return render(
         request,
         conn,
@@ -676,6 +713,7 @@ def user_profile(request: Request, username: str, conn: sqlite3.Connection = Dep
         is_me=is_me,
         solved=solved,
         failed=failed,
+        authored=authored,
         languages=languages,
         total_submits=total_submits,
         streak=streak,

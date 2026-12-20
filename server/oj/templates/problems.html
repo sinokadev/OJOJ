@@ -6,7 +6,7 @@
   <h1>문제</h1>
   <form method="get" action="/problems" class="search">
     {% if category %}<input type="hidden" name="category" value="{{ category }}">{% endif %}
-    <input type="text" name="q" value="{{ q }}" placeholder="번호, 제목, 출처 검색">
+    <input type="text" name="q" value="{{ q }}" placeholder="번호, 제목, 출처, 출제자 검색">
     <button>검색</button>
   </form>
 </div>

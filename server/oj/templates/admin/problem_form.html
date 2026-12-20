@@ -23,6 +23,12 @@
   {% endif %}
   <label>제목 <input type="text" name="title" value="{{ p.title }}" required></label>
   <label>출처 <input type="text" name="source" value="{{ p.source }}"></label>
+  <label>출제자 <span class="muted small">(선택 · 닉네임 입력, 여러 명은 쉼표로 구분)</span>
+    <input type="text" name="author" value="{{ p.author or '' }}" list="author-usernames" placeholder="예: admin">
+  </label>
+  <datalist id="author-usernames">
+    {% for uname in usernames %}<option value="{{ uname }}">{% endfor %}
+  </datalist>
   <div class="row">
     <label>문제 구분
       <select name="category">
