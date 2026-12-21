@@ -20,7 +20,7 @@ from unittest import mock
 from sqlalchemy import func, select
 from starlette.requests import Request
 
-from oj import config, db, executables, main, ratelimit, security, testcases
+from oj import assets, config, db, executables, main, ratelimit, security, testcases
 from oj.models import Problem, SchemaMigration, Submission, Testcase, User
 from oj.routes import judgehost_api as jh_routes
 
@@ -217,6 +217,90 @@ class AllowedLanguagesTests(unittest.TestCase):
         self.assertEqual(st, 200)
         self.assertIn('value="cpp17"', sub_html2)
         self.assertIn('value="python3"', sub_html2)
+
+    def test_problem_note_displayed_on_pdf_and_markdown_problems(self) -> None:
+        admin = _SimpleAsgiClient(self.app)
+        alice = _SimpleAsgiClient(self.app)
+        admin_csrf = self._login(admin, "admin")
+        self._login(alice, "alice")
+
+        session = db.open_session()
+        try:
+            self.assertIsNotNone(session.get(SchemaMigration, "012"))
+            # Turn problem 1000 into a PDF-only problem with no markdown body
+            saved_pdf = assets.save_asset(1000, "statement.pdf", b"%PDF-1.4\n%fake\n")
+            with db.transaction(session):
+                p = session.get(Problem, 1000)
+                assert p is not None
+                p.statement_pdf = saved_pdf
+                p.prefer_pdf = 1
+                p.description = ""
+                p.input_spec = ""
+                p.output_spec = ""
+                p.hint = "markdown-only-hint"
+                p.note = ""
+        finally:
+            session.close()
+
+        # Without note: no 노트 heading in PDF view
+        st, _, html_no_note = alice.get("/problems/1000")
+        self.assertEqual(st, 200)
+        self.assertIn("data-pdf-viewer", html_no_note)
+        self.assertNotIn("<h2>노트</h2>", html_no_note)
+        self.assertNotIn("markdown-only-hint", html_no_note)
+
+        # Admin edits problem 1000 to add a note
+        st, _, edit_html = admin.get("/admin/problems/1000/edit")
+        self.assertEqual(st, 200)
+        self.assertIn('name="note"', edit_html)
+
+        st, _, _ = admin.post(
+            "/admin/problems/1000/edit",
+            {
+                "csrf_token": admin_csrf,
+                "title": "A+B",
+                "source": "OJOJ",
+                "author": "",
+                "category": "OFFICIAL",
+                "time_limit": "1.0",
+                "memory_limit": "128",
+                "is_public": "1",
+                "is_special_judge": "0",
+                "prefer_pdf": "1",
+                "description": "",
+                "input_spec": "",
+                "output_spec": "",
+                "hint": "markdown-only-hint",
+                "note": "PDF 지문에서도 보이는 **중요 노트**입니다. <!-- comment -->",
+            },
+        )
+        self.assertEqual(st, 303)
+
+        # PDF-only view displays 노트, keeps hint hidden, and does not show 마크다운 보기
+        st, _, pdf_html = alice.get("/problems/1000")
+        self.assertEqual(st, 200)
+        self.assertIn("data-pdf-viewer", pdf_html)
+        self.assertIn("<h2>노트</h2>", pdf_html)
+        self.assertIn("<strong>중요 노트</strong>", pdf_html)
+        self.assertIn("<!-- comment -->", pdf_html)
+        self.assertNotIn("markdown-only-hint", pdf_html)
+        self.assertNotIn("마크다운 보기", pdf_html)
+
+        # Markdown view also displays 노트 when markdown body exists
+        session = db.open_session()
+        try:
+            with db.transaction(session):
+                p = session.get(Problem, 1000)
+                assert p is not None
+                p.description = "본문 내용"
+        finally:
+            session.close()
+
+        st, _, md_html = alice.get("/problems/1000?view=md")
+        self.assertEqual(st, 200)
+        self.assertNotIn("data-pdf-viewer", md_html)
+        self.assertIn("<h2>노트</h2>", md_html)
+        self.assertIn("<strong>중요 노트</strong>", md_html)
 
 
 class _FakeJudgeAPI:

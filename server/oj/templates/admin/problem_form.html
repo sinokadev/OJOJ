@@ -138,7 +138,7 @@
       </div>
     {% endif %}
     <p class="muted small" style="margin-bottom:0">
-      PDF를 등록하면 문제 화면에서 PDF.js 뷰어로 원본 지문을 그대로 보여줄 수 있습니다. 마크다운 본문도 함께 입력해 두면 사용자가 화면에서 PDF/마크다운을 전환할 수 있습니다.
+      PDF를 등록하면 문제 화면에서 PDF.js 뷰어로 원본 지문을 그대로 보여줄 수 있습니다. 마크다운 본문도 함께 입력해 두면 사용자가 화면에서 PDF/마크다운을 전환할 수 있으며, 아래 '노트' 섹션은 PDF 보기에서도 함께 표시됩니다.
     </p>
   </fieldset>
 
@@ -147,6 +147,7 @@
   <label>입력 <textarea name="input_spec" rows="5">{{ p.input_spec }}</textarea></label>
   <label>출력 <textarea name="output_spec" rows="5">{{ p.output_spec }}</textarea></label>
   <label>힌트 <textarea name="hint" rows="5">{{ p.hint }}</textarea></label>
+  <label>노트 <span class="muted small">(선택 · PDF 지문 보기와 마크다운 보기 모두에 표시)</span><textarea name="note" rows="5">{{ p.note or '' }}</textarea></label>
   <button class="btn btn-primary">{% if is_new %}등록{% else %}저장{% endif %}</button>
 </form>
 

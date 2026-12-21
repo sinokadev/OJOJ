@@ -48,6 +48,7 @@ class Problem(Base):
     input_spec: Mapped[str] = mapped_column(Text, nullable=False, default="", server_default="")
     output_spec: Mapped[str] = mapped_column(Text, nullable=False, default="", server_default="")
     hint: Mapped[str] = mapped_column(Text, nullable=False, default="", server_default="")
+    note: Mapped[str] = mapped_column(Text, nullable=False, default="", server_default="")
     time_limit_ms: Mapped[int] = mapped_column(Integer, nullable=False, default=1000, server_default="1000")
     memory_limit_mb: Mapped[int] = mapped_column(Integer, nullable=False, default=256, server_default="256")
     is_public: Mapped[int] = mapped_column(Integer, nullable=False, default=1, server_default="1")

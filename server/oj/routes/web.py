@@ -305,7 +305,7 @@ def problem_detail(
     else:
         show_pdf = prefer_pdf or (not has_md)
 
-    html = {k: render_markdown(getattr(p, k)) for k in ("description", "input_spec", "output_spec", "hint")}
+    html = {k: render_markdown(getattr(p, k)) for k in ("description", "input_spec", "output_spec", "hint", "note")}
     authors = resolve_problem_authors(conn, p.author)
     allowed_languages = config.get_allowed_languages(p.allowed_languages)
     is_lang_restricted = config.parse_allowed_languages(p.allowed_languages) is not None

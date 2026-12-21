@@ -123,6 +123,11 @@
   <div class="md markdown-body">{{ html.hint | safe }}</div>
   {% endif %}
 
+  {% if html.note %}
+  <h2>노트</h2>
+  <div class="md markdown-body">{{ html.note | safe }}</div>
+  {% endif %}
+
   {% if authors %}
   <h2>출제자</h2>
   <p>

@@ -20,7 +20,7 @@ from ..templating import render
 
 router = APIRouter(prefix="/admin", dependencies=[Depends(verify_csrf)])
 
-PROBLEM_FIELDS = ("title", "source", "author", "description", "input_spec", "output_spec", "hint")
+PROBLEM_FIELDS = ("title", "source", "author", "description", "input_spec", "output_spec", "hint", "note")
 
 
 def _normalize_authors(raw: str) -> str:
@@ -482,7 +482,7 @@ def new_problem_form(request: Request, conn: Session = Depends(get_db)):
     require_admin(request, conn)
     p = {
         "id": "", "title": "", "source": "", "author": "", "description": "", "input_spec": "", "output_spec": "",
-        "hint": "", "time_limit_ms": 1000, "memory_limit_mb": 256, "is_public": 1, "is_preparing": 0,
+        "hint": "", "note": "", "time_limit_ms": 1000, "memory_limit_mb": 256, "is_public": 1, "is_preparing": 0,
         "category": "OFFICIAL", "is_special_judge": 0, "is_interactive": 0, "pass_limit": 1,
         "validator_lang": "python3", "validator_code": "", "validator_filename": "",
         "statement_pdf": "", "prefer_pdf": 0, "allowed_languages": None,
@@ -523,6 +523,7 @@ async def create_problem(request: Request, conn: Session = Depends(get_db)):
                     input_spec=values["input_spec"],
                     output_spec=values["output_spec"],
                     hint=values["hint"],
+                    note=values["note"],
                     time_limit_ms=values["time_limit_ms"],
                     memory_limit_mb=values["memory_limit_mb"],
                     is_public=values["is_public"],
@@ -614,6 +615,7 @@ async def edit_problem(request: Request, problem_id: int, conn: Session = Depend
         existing.input_spec = values["input_spec"]
         existing.output_spec = values["output_spec"]
         existing.hint = values["hint"]
+        existing.note = values["note"]
         existing.time_limit_ms = values["time_limit_ms"]
         existing.memory_limit_mb = values["memory_limit_mb"]
         existing.is_public = values["is_public"]
