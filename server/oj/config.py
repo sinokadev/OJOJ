@@ -51,9 +51,20 @@ timezone = "Asia/Seoul"
 [registration]
 # 신규 회원가입 허용 여부 (false로 설정하면 기존 계정 로그인만 가능)
 allow = true
+
+# 언어별 시간 제한 보정 설정
+# 최종 시간 제한 = 문제 시간 제한 * time_factor + time_extra (초)
+[languages.cpp17]
+time_factor = 1.0
+time_extra = 0.0
+
+[languages.python3]
+# 언어별 추가 시간을 주려면 예: time_factor = 3.0, time_extra = 2.0
+time_factor = 1.0
+time_extra = 0.0
 """
 
-_config_cache: tuple[int | None, dict] = (None, {})
+_config_cache: tuple[str, int | None, dict] = ("", None, {})
 
 
 def ensure_config_file() -> Path:
@@ -144,12 +155,25 @@ def admin_api_token() -> str:
     return os.environ.get("OJ_ADMIN_API_TOKEN", "").strip()
 
 
+def _safe_float(value: object, default: float, *, min_val: float, max_val: float) -> float:
+    if isinstance(value, bool):
+        return default
+    try:
+        num = float(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return default
+    if not (min_val <= num <= max_val):
+        return default
+    return num
+
+
 def get_site_config() -> dict:
     """Load site settings from data/config.toml (auto-reloaded on file change)."""
     global _config_cache
+    cfg_key = str(CONFIG_FILE)
     mtime = CONFIG_FILE.stat().st_mtime_ns if CONFIG_FILE.exists() else None
-    if _config_cache[0] == mtime and _config_cache[1]:
-        return _config_cache[1]
+    if _config_cache[0] == cfg_key and _config_cache[1] == mtime and _config_cache[2]:
+        return _config_cache[2]
 
     raw: dict = {}
     if CONFIG_FILE.exists():
@@ -160,6 +184,19 @@ def get_site_config() -> dict:
 
     site = raw.get("site", {}) if isinstance(raw.get("site"), dict) else {}
     reg = raw.get("registration", {}) if isinstance(raw.get("registration"), dict) else {}
+    langs_raw = raw.get("languages", {}) if isinstance(raw.get("languages"), dict) else {}
+
+    lang_overrides: dict[str, dict[str, float]] = {}
+    for lid, base in LANGUAGES.items():
+        lsec = langs_raw.get(lid, {}) if isinstance(langs_raw.get(lid), dict) else {}
+        lang_overrides[lid] = {
+            "time_factor": _safe_float(
+                lsec.get("time_factor"), float(base["time_factor"]), min_val=0.1, max_val=20.0
+            ),
+            "time_extra": _safe_float(
+                lsec.get("time_extra"), float(base["time_extra"]), min_val=0.0, max_val=60.0
+            ),
+        }
 
     name = os.environ.get("OJ_SITE_NAME") or str(site.get("name", "OJOJ")).strip() or "OJOJ"
     footer_default = f"{name} · self-hosted online judge"
@@ -176,8 +213,9 @@ def get_site_config() -> dict:
         "header_bg": _safe_color(os.environ.get("OJ_HEADER_BG", site.get("header_bg", "#1f2328")), "#1f2328"),
         "timezone": os.environ.get("OJ_TIMEZONE") or str(site.get("timezone", "")).strip() or os.environ.get("TZ") or "Asia/Seoul",
         "allow_register": _env_bool("OJ_ALLOW_REGISTER", bool(reg.get("allow", True))),
+        "languages": lang_overrides,
     }
-    _config_cache = (mtime, cfg)
+    _config_cache = (cfg_key, mtime, cfg)
     return cfg
 
 
@@ -239,12 +277,31 @@ LANGUAGES: dict[str, dict] = {
         "name": "Python 3",
         "extensions": ["py"],
         "filename": "main.py",
-        "time_factor": 3.0,
-        "time_extra": 2.0,
+        "time_factor": 1.0,
+        "time_extra": 0.0,
         "hljs": "python",
         "template": "",
     },
 }
+
+
+def get_languages() -> dict[str, dict]:
+    """Return all configured languages with live time_factor/time_extra overrides from config.toml."""
+    overrides = get_site_config().get("languages", {})
+    out: dict[str, dict] = {}
+    for lid, base in LANGUAGES.items():
+        merged = dict(base)
+        ov = overrides.get(lid)
+        if isinstance(ov, dict):
+            merged["time_factor"] = ov.get("time_factor", base["time_factor"])
+            merged["time_extra"] = ov.get("time_extra", base["time_extra"])
+        out[lid] = merged
+    return out
+
+
+def get_language(lang_id: str) -> dict:
+    """Return effective settings for a single language ID."""
+    return get_languages()[lang_id]
 
 
 def parse_allowed_languages(raw: str | None) -> list[str] | None:
@@ -273,10 +330,11 @@ def serialize_allowed_languages(lang_ids: list[str] | None) -> str | None:
 
 def get_allowed_languages(raw: str | None) -> dict[str, dict]:
     """Return the dict of allowed languages for a problem (all LANGUAGES when unrestricted)."""
+    langs = get_languages()
     allowed = parse_allowed_languages(raw)
     if allowed is None:
-        return dict(LANGUAGES)
-    return {lid: LANGUAGES[lid] for lid in allowed}
+        return langs
+    return {lid: langs[lid] for lid in allowed}
 
 
 def is_language_allowed(raw: str | None, lang_id: str) -> bool:

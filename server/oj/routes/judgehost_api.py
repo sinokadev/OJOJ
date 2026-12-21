@@ -139,7 +139,7 @@ def languages():
             "time_factor": lang["time_factor"],
             "entry_point_required": False,
         }
-        for lid, lang in config.LANGUAGES.items()
+        for lid, lang in config.get_languages().items()
     ]
 
 
@@ -229,7 +229,7 @@ async def fetch_work(request: Request, conn: Session = Depends(get_db)):
         return []
 
     try:
-        lang = config.LANGUAGES[job["langid"]]
+        lang = config.get_language(job["langid"])
         combined = bool(job.get("combined_run_compare"))
         compile_hash = executables.get_immutable_hash(job["compile_script"])
         run_hash = executables.get_immutable_hash(job["run"], conn=conn)

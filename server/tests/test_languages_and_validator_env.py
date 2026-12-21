@@ -20,7 +20,7 @@ from unittest import mock
 from sqlalchemy import func, select
 from starlette.requests import Request
 
-from oj import assets, config, db, executables, main, ratelimit, security, testcases
+from oj import assets, config, db, executables, judging, main, ratelimit, security, testcases
 from oj.models import Problem, SchemaMigration, Submission, Testcase, User
 from oj.routes import judgehost_api as jh_routes
 
@@ -301,6 +301,74 @@ class AllowedLanguagesTests(unittest.TestCase):
         self.assertNotIn("data-pdf-viewer", md_html)
         self.assertIn("<h2>노트</h2>", md_html)
         self.assertIn("<strong>중요 노트</strong>", md_html)
+
+    def test_language_time_limits_configurable_via_config_toml(self) -> None:
+        alice = _SimpleAsgiClient(self.app)
+        self._login(alice, "alice")
+
+        # Default: no arbitrary extra time for python3 (1.0x + 0.0s)
+        py_default = config.get_language("python3")
+        self.assertEqual(py_default["time_factor"], 1.0)
+        self.assertEqual(py_default["time_extra"], 0.0)
+
+        st, _, sub_default = alice.get("/problems/1000/submit")
+        self.assertEqual(st, 200)
+        self.assertIn("C++17 1 초, Python 3 1 초", sub_default)
+
+        # Configure custom time_factor / time_extra in config.toml (hot-reloaded)
+        config.CONFIG_FILE.write_text(
+            "[languages.python3]\ntime_factor = 3.0\ntime_extra = 2.0\n"
+            "[languages.cpp17]\ntime_factor = 1.5\ntime_extra = 0.5\n",
+            encoding="utf-8",
+        )
+        # Bump mtime explicitly in case same-tick write occurred
+        st_stat = config.CONFIG_FILE.stat()
+        os.utime(config.CONFIG_FILE, ns=(st_stat.st_atime_ns, st_stat.st_mtime_ns + 1_000_000))
+
+        self.assertEqual(config.get_language("python3")["time_factor"], 3.0)
+        self.assertEqual(config.get_language("python3")["time_extra"], 2.0)
+        self.assertEqual(config.get_language("cpp17")["time_factor"], 1.5)
+        self.assertEqual(config.get_language("cpp17")["time_extra"], 0.5)
+
+        st, _, sub_custom = alice.get("/problems/1000/submit")
+        self.assertEqual(st, 200)
+        self.assertIn("C++17 2 초, Python 3 5 초", sub_custom)
+
+        # Verify judging.assign_next uses live config.toml values
+        session = db.open_session()
+        try:
+            u = session.scalar(select(User).where(User.username == "alice"))
+            assert u is not None
+            with db.transaction(session):
+                session.add(
+                    Submission(
+                        problem_id=1000,
+                        user_id=u.id,
+                        language="python3",
+                        source="print(1)",
+                        code_length=8,
+                        result="PD",
+                        submitted_at=db.now(),
+                    )
+                )
+            job = judging.assign_next(session, "jh-cfg-test")
+            assert job is not None
+            self.assertEqual(job["maxruntime"], 5.0)
+            langs_api = jh_routes.languages()
+            py_api = next(x for x in langs_api if x["id"] == "python3")
+            self.assertEqual(py_api["time_factor"], 3.0)
+        finally:
+            session.close()
+
+        # Invalid/out-of-range values fall back safely to defaults (1.0 / 0.0)
+        config.CONFIG_FILE.write_text(
+            "[languages.python3]\ntime_factor = -5.0\ntime_extra = 999.0\n",
+            encoding="utf-8",
+        )
+        st_stat2 = config.CONFIG_FILE.stat()
+        os.utime(config.CONFIG_FILE, ns=(st_stat2.st_atime_ns, st_stat2.st_mtime_ns + 2_000_000))
+        self.assertEqual(config.get_language("python3")["time_factor"], 1.0)
+        self.assertEqual(config.get_language("python3")["time_extra"], 0.0)
 
 
 class _FakeJudgeAPI:

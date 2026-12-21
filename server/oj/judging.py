@@ -177,7 +177,7 @@ def assign_next(db: Session, hostname: str) -> dict | None:
         judging_id = j.id
         sub.result = "JG"
 
-    lang = config.LANGUAGES[sub.language]
+    lang = config.get_language(sub.language)
     maxruntime = prob.time_limit_ms / 1000 * lang["time_factor"] + lang["time_extra"]
     use_spj = bool(
         prob.is_special_judge
