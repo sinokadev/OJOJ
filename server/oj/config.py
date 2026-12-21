@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ipaddress
+import json
 import os
 import re
 import secrets
@@ -244,6 +245,46 @@ LANGUAGES: dict[str, dict] = {
         "template": "",
     },
 }
+
+
+def parse_allowed_languages(raw: str | None) -> list[str] | None:
+    """Parse Problem.allowed_languages JSON into an ordered list of valid language IDs, or None if unrestricted."""
+    if not raw or not str(raw).strip():
+        return None
+    try:
+        items = json.loads(raw)
+    except (ValueError, TypeError):
+        return None
+    if not isinstance(items, list) or not items:
+        return None
+    wanted = {str(x).strip() for x in items}
+    ordered = [lid for lid in LANGUAGES if lid in wanted]
+    return ordered if ordered else None
+
+
+def serialize_allowed_languages(lang_ids: list[str] | None) -> str | None:
+    """Serialize selected language IDs to JSON, returning None when empty (all languages allowed)."""
+    if not lang_ids:
+        return None
+    wanted = {str(x).strip() for x in lang_ids}
+    ordered = [lid for lid in LANGUAGES if lid in wanted]
+    return json.dumps(ordered) if ordered else None
+
+
+def get_allowed_languages(raw: str | None) -> dict[str, dict]:
+    """Return the dict of allowed languages for a problem (all LANGUAGES when unrestricted)."""
+    allowed = parse_allowed_languages(raw)
+    if allowed is None:
+        return dict(LANGUAGES)
+    return {lid: LANGUAGES[lid] for lid in allowed}
+
+
+def is_language_allowed(raw: str | None, lang_id: str) -> bool:
+    """Check whether lang_id is a known language and permitted by the problem's allowed_languages setting."""
+    if lang_id not in LANGUAGES:
+        return False
+    allowed = parse_allowed_languages(raw)
+    return allowed is None or lang_id in allowed
 
 # Submission result codes
 RESULTS: dict[str, dict] = {

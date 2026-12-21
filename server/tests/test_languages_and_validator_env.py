@@ -1,0 +1,377 @@
+"""Tests for per-problem allowed_languages and OJ_SUBMISSION_LANG in output_validator."""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import io
+import os
+import re
+import sys
+import tempfile
+import unittest
+import zipfile
+from pathlib import Path
+from unittest import mock
+
+from sqlalchemy import func, select
+
+from oj import config, db, main, ratelimit, security
+from oj.models import Problem, SchemaMigration, Submission, User
+
+from tests.test_board import _SimpleAsgiClient, _extract_csrf
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+JUDGE_DIR = REPO_ROOT / "judge"
+if str(JUDGE_DIR) not in sys.path:
+    sys.path.insert(0, str(JUDGE_DIR))
+
+from judgedaemon.daemon import DaemonConfig, JudgeDaemon  # noqa: E402
+from judgedaemon.sandbox import Sandbox, build_runguard  # noqa: E402
+
+
+class AllowedLanguagesTests(unittest.TestCase):
+    def setUp(self) -> None:
+        ratelimit.reset()
+        self._tmpdir = tempfile.TemporaryDirectory()
+        self.tmp = Path(self._tmpdir.name)
+        self._orig = (
+            config.DATA_DIR,
+            config.DB_PATH,
+            config.TESTCASE_DIR,
+            config.ASSETS_DIR,
+            config.SECRET_KEY_FILE,
+            config.RESTAPI_SECRET_FILE,
+            config.CONFIG_FILE,
+        )
+        config.DATA_DIR = self.tmp
+        config.DB_PATH = self.tmp / "oj.sqlite3"
+        config.TESTCASE_DIR = self.tmp / "testcases"
+        config.ASSETS_DIR = self.tmp / "assets"
+        config.SECRET_KEY_FILE = self.tmp / "secret_key"
+        config.RESTAPI_SECRET_FILE = self.tmp / "restapi.secret"
+        config.CONFIG_FILE = self.tmp / "config.toml"
+
+        self._env_patch = mock.patch.dict(os.environ, {"OJ_HTTPS_ONLY": "false"}, clear=False)
+        self._env_patch.start()
+
+        db.init_db()
+        session = db.open_session()
+        try:
+            ts = db.now()
+            pw = security.hash_password("password123")
+            with db.transaction(session):
+                session.add_all([
+                    User(username="admin", password_hash=pw, is_admin=1, created_at=ts),
+                    User(username="alice", password_hash=pw, is_admin=0, created_at=ts),
+                ])
+        finally:
+            session.close()
+
+        self.app = main.create_app()
+
+    def tearDown(self) -> None:
+        self._env_patch.stop()
+        db.reset_engine()
+        (
+            config.DATA_DIR,
+            config.DB_PATH,
+            config.TESTCASE_DIR,
+            config.ASSETS_DIR,
+            config.SECRET_KEY_FILE,
+            config.RESTAPI_SECRET_FILE,
+            config.CONFIG_FILE,
+        ) = self._orig
+        self._tmpdir.cleanup()
+        ratelimit.reset()
+
+    def _login(self, client: _SimpleAsgiClient, username: str) -> str:
+        st, _, html = client.get("/login")
+        self.assertEqual(st, 200)
+        csrf = _extract_csrf(html)
+        st, _, _ = client.post("/login", {"csrf_token": csrf, "username": username, "password": "password123"})
+        self.assertEqual(st, 303)
+        st, _, html2 = client.get("/problems")
+        self.assertEqual(st, 200)
+        return _extract_csrf(html2)
+
+    def test_migration_011_and_backward_compat_defaults(self) -> None:
+        session = db.open_session()
+        try:
+            self.assertIsNotNone(session.get(SchemaMigration, "011"))
+            p = session.get(Problem, config.FIRST_PROBLEM_ID)
+            assert p is not None
+            self.assertIsNone(p.allowed_languages)
+            self.assertEqual(set(config.get_allowed_languages(p.allowed_languages)), set(config.LANGUAGES))
+            self.assertTrue(config.is_language_allowed(None, "cpp17"))
+            self.assertTrue(config.is_language_allowed("", "python3"))
+            self.assertTrue(config.is_language_allowed("[]", "cpp17"))
+        finally:
+            session.close()
+
+    def test_admin_form_setting_ui_filtering_and_backend_400_validation(self) -> None:
+        admin = _SimpleAsgiClient(self.app)
+        alice = _SimpleAsgiClient(self.app)
+        admin_csrf = self._login(admin, "admin")
+        alice_csrf = self._login(alice, "alice")
+
+        # Admin edit page includes allowed_languages checkboxes and OJ_SUBMISSION_LANG note
+        st, _, edit_html = admin.get("/admin/problems/1000/edit")
+        self.assertEqual(st, 200)
+        self.assertIn("허용 언어 제한", edit_html)
+        self.assertIn("OJ_SUBMISSION_LANG", edit_html)
+
+        # Restrict problem 1000 to python3 only
+        st, _, _ = admin.post(
+            "/admin/problems/1000/edit",
+            {
+                "csrf_token": admin_csrf,
+                "title": "A+B",
+                "source": "OJOJ",
+                "author": "",
+                "category": "OFFICIAL",
+                "time_limit": "1.0",
+                "memory_limit": "128",
+                "is_public": "1",
+                "is_special_judge": "0",
+                "allowed_languages": "python3",
+                "description": "desc",
+                "input_spec": "in",
+                "output_spec": "out",
+                "hint": "",
+            },
+        )
+        self.assertEqual(st, 303)
+
+        session = db.open_session()
+        try:
+            p = session.get(Problem, 1000)
+            assert p is not None
+            self.assertEqual(p.allowed_languages, '["python3"]')
+        finally:
+            session.close()
+
+        # Problem page displays restriction notice
+        st, _, prob_html = alice.get("/problems/1000")
+        self.assertEqual(st, 200)
+        self.assertIn("언어 제한: Python 3", prob_html)
+
+        # Submit page filters dropdown to python3 only
+        st, _, sub_html = alice.get("/problems/1000/submit")
+        self.assertEqual(st, 200)
+        self.assertIn('value="python3"', sub_html)
+        self.assertNotIn('value="cpp17"', sub_html)
+
+        # Direct POST with disallowed cpp17 -> 400 error & no submission inserted
+        st, _, bad_html = alice.post(
+            "/problems/1000/submit",
+            {"csrf_token": alice_csrf, "language": "cpp17", "source": "int main(){}"},
+        )
+        self.assertEqual(st, 400)
+        self.assertIn("제출할 수 없습니다", bad_html)
+        session = db.open_session()
+        try:
+            self.assertEqual(session.scalar(select(func.count(Submission.id)).where(Submission.problem_id == 1000)), 0)
+        finally:
+            session.close()
+
+        # Direct POST with allowed python3 -> 303 & submission inserted
+        st, _, _ = alice.post(
+            "/problems/1000/submit",
+            {"csrf_token": alice_csrf, "language": "python3", "source": "print(1+2)"},
+        )
+        self.assertEqual(st, 303)
+        session = db.open_session()
+        try:
+            self.assertEqual(session.scalar(select(func.count(Submission.id)).where(Submission.problem_id == 1000)), 1)
+        finally:
+            session.close()
+
+        # Admin resets to allow_all_languages -> NULL (both languages allowed again)
+        st, _, _ = admin.post(
+            "/admin/problems/1000/edit",
+            {
+                "csrf_token": admin_csrf,
+                "title": "A+B",
+                "source": "OJOJ",
+                "author": "",
+                "category": "OFFICIAL",
+                "time_limit": "1.0",
+                "memory_limit": "128",
+                "is_public": "1",
+                "is_special_judge": "0",
+                "allow_all_languages": "1",
+                "description": "desc",
+                "input_spec": "in",
+                "output_spec": "out",
+                "hint": "",
+            },
+        )
+        self.assertEqual(st, 303)
+        st, _, sub_html2 = alice.get("/problems/1000/submit")
+        self.assertEqual(st, 200)
+        self.assertIn('value="cpp17"', sub_html2)
+        self.assertIn('value="python3"', sub_html2)
+
+
+class _FakeJudgeAPI:
+    def __init__(self, source: bytes, validator_script: bytes, tc_in: bytes = b"1\n", tc_out: bytes = b"1\n") -> None:
+        self.source = source
+        self.tc_in = tc_in
+        self.tc_out = tc_out
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as zf:
+            info = zipfile.ZipInfo("run")
+            info.external_attr = 0o100755 << 16
+            zf.writestr(info, validator_script)
+        self.exec_zip = buf.getvalue()
+        self.exec_md5 = hashlib.md5(self.exec_zip).hexdigest()
+        self.runs: list[dict] = []
+        self.compile_ok: bool | None = None
+
+    def source_code(self, cid, submitid):
+        return [{"source": base64.b64encode(self.source).decode("ascii")}]
+
+    def update_judging(self, host, jid, compile_ok, compile_text):
+        self.compile_ok = compile_ok
+
+    def testcase_file(self, tcid, kind):
+        return self.tc_in if kind == "input" else self.tc_out
+
+    def executable(self, execid):
+        return self.exec_zip
+
+    def add_judging_run(self, host, jid, run):
+        self.runs.append(run)
+        return {"judging_valid": True}
+
+
+class ValidatorSubmissionLangEnvTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmpdir = tempfile.TemporaryDirectory()
+        self.tmp = Path(self._tmpdir.name)
+        self.runguard = build_runguard(self.tmp / "rg_cache")
+        self.sandbox = Sandbox(self.runguard)
+
+    def tearDown(self) -> None:
+        self._tmpdir.cleanup()
+
+    def _run_judge_case(
+        self,
+        *,
+        langid: str,
+        source: bytes,
+        validator_script: bytes,
+        combined: bool = False,
+        pass_limit: int = 1,
+    ) -> dict:
+        api = _FakeJudgeAPI(source=source, validator_script=validator_script)
+        dcfg = DaemonConfig(
+            hostname="test-jh",
+            poll_interval=0.1,
+            work_dir=self.tmp / f"work-{langid}-{combined}-{pass_limit}",
+            cache_dir=self.tmp / f"cache-{langid}-{combined}-{pass_limit}",
+        )
+        daemon = JudgeDaemon(api, self.sandbox, dcfg)
+        job = {
+            "judgingid": 1,
+            "submitid": 1,
+            "cid": 1,
+            "probid": 1000,
+            "langid": langid,
+            "compile_script": langid,
+            "maxruntime": 2.0,
+            "memlimit": 256 * 1024,
+            "outputlimit": 64 * 1024,
+            "pass_limit": pass_limit,
+            "combined_run_compare": combined,
+            "run": "run_p1000" if combined else "run",
+            "compare": "compare" if combined else "compare_p1000",
+            "run_md5sum": api.exec_md5 if combined else "",
+            "compare_md5sum": "" if combined else api.exec_md5,
+            "testcases": {
+                "1": {
+                    "testcaseid": 1,
+                    "rank": 1,
+                    "md5sum_input": hashlib.md5(api.tc_in).hexdigest(),
+                    "md5sum_output": hashlib.md5(api.tc_out).hexdigest(),
+                }
+            },
+        }
+        daemon.judge(job)
+        self.assertTrue(api.compile_ok)
+        self.assertEqual(len(api.runs), 1)
+        return api.runs[0]
+
+    def test_single_pass_validator_receives_submission_lang_and_preserves_env(self) -> None:
+        val = (
+            "#!/usr/bin/env python3\n"
+            "import os, sys\n"
+            "assert os.environ.get('PATH'), 'existing env PATH must be preserved'\n"
+            "sys.exit(42 if os.environ.get('OJ_SUBMISSION_LANG') == 'python3' else 43)\n"
+        ).encode("utf-8")
+
+        run_py = self._run_judge_case(langid="python3", source=b"print(1)\n", validator_script=val)
+        self.assertEqual(run_py["runresult"], "correct")
+
+        run_cpp = self._run_judge_case(
+            langid="cpp17",
+            source=b"#include <iostream>\nint main(){std::cout << 1 << '\\n';}\n",
+            validator_script=val,
+        )
+        self.assertEqual(run_cpp["runresult"], "wrong-answer")
+
+    def test_multipass_validator_receives_submission_lang_on_every_pass(self) -> None:
+        val = (
+            "#!/usr/bin/env python3\n"
+            "import os, sys\n"
+            "fb = sys.argv[3]\n"
+            "if os.environ.get('OJ_SUBMISSION_LANG') != 'python3':\n"
+            "    sys.exit(43)\n"
+            "marker = os.path.join(fb, 'pass1.done')\n"
+            "if not os.path.exists(marker):\n"
+            "    open(marker, 'w').write('ok')\n"
+            "    open(os.path.join(fb, 'nextpass.in'), 'w').write('2\\n')\n"
+            "    sys.exit(42)\n"
+            "sys.exit(42 if sys.stdin.read().strip() == '2' else 43)\n"
+        ).encode("utf-8")
+
+        run_mp = self._run_judge_case(
+            langid="python3",
+            source=b"import sys\nprint(sys.stdin.read().strip())\n",
+            validator_script=val,
+            pass_limit=2,
+        )
+        self.assertEqual(run_mp["runresult"], "correct")
+
+    def test_interactive_validator_receives_submission_lang_and_preserves_env(self) -> None:
+        interactor = (
+            "#!/usr/bin/env python3\n"
+            "import os, sys\n"
+            "assert os.environ.get('PATH'), 'existing env PATH must be preserved'\n"
+            "print('42', flush=True)\n"
+            "ans = sys.stdin.readline().strip()\n"
+            "if ans == '42' and os.environ.get('OJ_SUBMISSION_LANG') == 'python3':\n"
+            "    sys.exit(42)\n"
+            "sys.exit(43)\n"
+        ).encode("utf-8")
+
+        run_py = self._run_judge_case(
+            langid="python3",
+            source=b"import sys\nprint(sys.stdin.readline().strip(), flush=True)\n",
+            validator_script=interactor,
+            combined=True,
+        )
+        self.assertEqual(run_py["runresult"], "correct")
+
+        run_cpp = self._run_judge_case(
+            langid="cpp17",
+            source=b"#include <iostream>\nint main(){int x; if(std::cin>>x) std::cout<<x<<std::endl;}\n",
+            validator_script=interactor,
+            combined=True,
+        )
+        self.assertEqual(run_cpp["runresult"], "wrong-answer")
+
+
+if __name__ == "__main__":
+    unittest.main()

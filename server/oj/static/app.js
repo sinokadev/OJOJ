@@ -163,6 +163,28 @@ document.addEventListener("DOMContentLoaded", () => {
     syncSpj();
   }
 
+  // 6b. Sync "allow all languages" checkbox with individual language checkboxes
+  const langAll = document.querySelector("[data-lang-all]");
+  const langItems = Array.from(document.querySelectorAll("[data-lang-item]"));
+  if (langAll && langItems.length) {
+    langAll.addEventListener("change", () => {
+      if (langAll.checked) {
+        langItems.forEach((cb) => (cb.checked = false));
+      } else if (!langItems.some((cb) => cb.checked)) {
+        langAll.checked = true;
+      }
+    });
+    langItems.forEach((cb) => {
+      cb.addEventListener("change", () => {
+        if (cb.checked) {
+          langAll.checked = false;
+        } else if (!langItems.some((el) => el.checked)) {
+          langAll.checked = true;
+        }
+      });
+    });
+  }
+
   // 7. Prevent accidental double-submission on large upload forms
   document.querySelectorAll("form[data-submit-once]").forEach((form) => {
     form.addEventListener("submit", (e) => {

@@ -307,6 +307,8 @@ def problem_detail(
 
     html = {k: render_markdown(getattr(p, k)) for k in ("description", "input_spec", "output_spec", "hint")}
     authors = resolve_problem_authors(conn, p.author)
+    allowed_languages = config.get_allowed_languages(p.allowed_languages)
+    is_lang_restricted = config.parse_allowed_languages(p.allowed_languages) is not None
     return render(
         request,
         conn,
@@ -318,6 +320,8 @@ def problem_detail(
         has_pdf=has_pdf,
         has_md=has_md,
         show_pdf=show_pdf,
+        allowed_languages=allowed_languages,
+        is_lang_restricted=is_lang_restricted,
         stats={**dict(stats_row), "ratio": ratio(stats_row["ac_count"], stats_row["judged_count"])},
     )
 
@@ -381,8 +385,20 @@ def submit_form(request: Request, problem_id: int, conn: Session = Depends(get_d
     p = get_visible_problem(conn, problem_id, user)
     if p.is_preparing:
         raise HTTPException(403, "이 문제는 현재 채점 준비중이어서 제출할 수 없습니다.")
-    language = request.session.get("last_language", "cpp17")
-    return render(request, conn, "submit.html", p=p, language=language, source="")
+    allowed_languages = config.get_allowed_languages(p.allowed_languages)
+    is_lang_restricted = config.parse_allowed_languages(p.allowed_languages) is not None
+    last_lang = request.session.get("last_language", "cpp17")
+    language = last_lang if last_lang in allowed_languages else next(iter(allowed_languages))
+    return render(
+        request,
+        conn,
+        "submit.html",
+        p=p,
+        language=language,
+        source="",
+        allowed_languages=allowed_languages,
+        is_lang_restricted=is_lang_restricted,
+    )
 
 
 @router.post("/problems/{problem_id}/submit")
@@ -398,17 +414,33 @@ def submit(
     p = get_visible_problem(conn, problem_id, user)
     if p.is_preparing:
         raise HTTPException(403, "이 문제는 현재 채점 준비중이어서 제출할 수 없습니다.")
+    allowed_languages = config.get_allowed_languages(p.allowed_languages)
+    is_lang_restricted = config.parse_allowed_languages(p.allowed_languages) is not None
     error = None
     source = source.replace("\r\n", "\n")
     if language not in config.LANGUAGES:
         error = "지원하지 않는 언어입니다."
+    elif not config.is_language_allowed(p.allowed_languages, language):
+        allowed_names = ", ".join(lang["name"] for lang in allowed_languages.values())
+        error = f"이 문제에서는 '{config.LANGUAGES[language]['name']}' 언어로 제출할 수 없습니다. (허용 언어: {allowed_names})"
     elif not source.strip():
         error = "소스 코드를 입력해 주세요."
     elif len(source.encode("utf-8")) > config.MAX_SOURCE_BYTES:
         error = f"소스 코드는 최대 {config.MAX_SOURCE_BYTES // 1024}KB 까지 제출할 수 있습니다."
     if error:
         flash(request, error, "error")
-        return render(request, conn, "submit.html", p=p, language=language, source=source)
+        fallback_lang = language if language in allowed_languages else next(iter(allowed_languages))
+        return render(
+            request,
+            conn,
+            "submit.html",
+            status_code=400,
+            p=p,
+            language=fallback_lang,
+            source=source,
+            allowed_languages=allowed_languages,
+            is_lang_restricted=is_lang_restricted,
+        )
 
     with transaction(conn):
         conn.add(

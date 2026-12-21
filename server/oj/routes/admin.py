@@ -156,6 +156,9 @@ async def _problem_form_values(form, existing: Problem | None = None) -> tuple[d
     values["author"] = _normalize_authors(values["author"])
     values["is_public"] = 1 if form.get("is_public") else 0
     values["is_preparing"] = 1 if form.get("is_preparing") else 0
+    allow_all_langs = bool(form.get("allow_all_languages"))
+    selected_langs = [str(v).strip() for v in form.getlist("allowed_languages") if str(v).strip() in config.LANGUAGES]
+    values["allowed_languages"] = None if (allow_all_langs or not selected_langs) else config.serialize_allowed_languages(selected_langs)
     category = (form.get("category") or "OFFICIAL").strip().upper()
     values["category"] = category if category in config.PROBLEM_CATEGORIES else "OFFICIAL"
     values["is_special_judge"] = 1 if str(form.get("is_special_judge") or "0") in ("1", "true", "on") else 0
@@ -482,7 +485,7 @@ def new_problem_form(request: Request, conn: Session = Depends(get_db)):
         "hint": "", "time_limit_ms": 1000, "memory_limit_mb": 256, "is_public": 1, "is_preparing": 0,
         "category": "OFFICIAL", "is_special_judge": 0, "is_interactive": 0, "pass_limit": 1,
         "validator_lang": "python3", "validator_code": "", "validator_filename": "",
-        "statement_pdf": "", "prefer_pdf": 0,
+        "statement_pdf": "", "prefer_pdf": 0, "allowed_languages": None,
     }
     return render(
         request,
@@ -490,6 +493,7 @@ def new_problem_form(request: Request, conn: Session = Depends(get_db)):
         "admin/problem_form.html",
         p=p,
         is_new=True,
+        allowed_lang_ids=[],
         next_id=next_problem_id(conn),
         usernames=_all_usernames(conn),
     )
@@ -532,6 +536,7 @@ async def create_problem(request: Request, conn: Session = Depends(get_db)):
                     validator_filename=values["validator_filename"],
                     statement_pdf=values["statement_pdf"],
                     prefer_pdf=values["prefer_pdf"],
+                    allowed_languages=values["allowed_languages"],
                     created_at=ts,
                     updated_at=ts,
                 )
@@ -545,6 +550,7 @@ async def create_problem(request: Request, conn: Session = Depends(get_db)):
             "admin/problem_form.html",
             p=values,
             is_new=True,
+            allowed_lang_ids=config.parse_allowed_languages(values["allowed_languages"]) or [],
             next_id=next_problem_id(conn),
             usernames=_all_usernames(conn),
         )
@@ -556,7 +562,15 @@ async def create_problem(request: Request, conn: Session = Depends(get_db)):
 def edit_problem_form(request: Request, problem_id: int, conn: Session = Depends(get_db)):
     require_admin(request, conn)
     p = _get_problem(conn, problem_id)
-    return render(request, conn, "admin/problem_form.html", p=p, is_new=False, usernames=_all_usernames(conn))
+    return render(
+        request,
+        conn,
+        "admin/problem_form.html",
+        p=p,
+        is_new=False,
+        allowed_lang_ids=config.parse_allowed_languages(p.allowed_languages) or [],
+        usernames=_all_usernames(conn),
+    )
 
 
 @router.post("/problems/{problem_id}/edit")
@@ -568,7 +582,15 @@ async def edit_problem(request: Request, problem_id: int, conn: Session = Depend
     if error:
         flash(request, error, "error")
         values["id"] = problem_id
-        return render(request, conn, "admin/problem_form.html", p=values, is_new=False, usernames=_all_usernames(conn))
+        return render(
+            request,
+            conn,
+            "admin/problem_form.html",
+            p=values,
+            is_new=False,
+            allowed_lang_ids=config.parse_allowed_languages(values["allowed_languages"]) or [],
+            usernames=_all_usernames(conn),
+        )
     old_pdf = existing.statement_pdf or ""
     if values["_pdf_upload_bytes"] is not None:
         saved_pdf = assets.save_asset(problem_id, values["_pdf_upload_name"], values["_pdf_upload_bytes"])
@@ -606,6 +628,7 @@ async def edit_problem(request: Request, problem_id: int, conn: Session = Depend
         existing.validator_files_json = values["validator_files_json"]
         existing.statement_pdf = values["statement_pdf"]
         existing.prefer_pdf = values["prefer_pdf"]
+        existing.allowed_languages = values["allowed_languages"]
         existing.updated_at = now()
 
     flash(request, "저장되었습니다.", "success")

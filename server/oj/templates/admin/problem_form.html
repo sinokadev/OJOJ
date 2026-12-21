@@ -44,6 +44,25 @@
   </div>
 
   <fieldset class="spj-fieldset">
+    <legend>허용 언어 제한</legend>
+    <div class="radio-row">
+      <label class="check">
+        <input type="checkbox" name="allow_all_languages" value="1" {% if not allowed_lang_ids %}checked{% endif %} data-lang-all>
+        전체 허용 (제한 없음)
+      </label>
+      {% for lid, lang in LANGUAGES.items() %}
+        <label class="check">
+          <input type="checkbox" name="allowed_languages" value="{{ lid }}" {% if lid in allowed_lang_ids %}checked{% endif %} data-lang-item>
+          {{ lang.name }} <span class="muted small">({{ lid }})</span>
+        </label>
+      {% endfor %}
+    </div>
+    <p class="muted small" style="margin:6px 0 0">
+      특정 언어만 선택하면 해당 언어로만 제출할 수 있습니다. 아무것도 선택하지 않거나 "전체 허용"을 선택하면 모든 언어를 허용합니다.
+    </p>
+  </fieldset>
+
+  <fieldset class="spj-fieldset">
     <legend>채점 방식</legend>
     <div class="radio-row">
       <label class="check">
@@ -89,6 +108,7 @@
         인자 <code>&lt;in&gt; &lt;ans&gt; &lt;feedbackdir&gt;</code>, 표준 입력(<code>stdin</code>)으로 제출 출력이 전달되며,
         종료 코드 <code>42</code>는 정답(AC), <code>43</code>은 오답(WA)입니다.
         인터랙티브를 선택하면 DOMjudge <code>runpipe</code>로 제출 프로그램과 양방향(<code>stdin</code>/<code>stdout</code>) 통신합니다.
+        실행 시 환경변수 <code>OJ_SUBMISSION_LANG</code>으로 제출 언어 ID(예: <code>cpp17</code>, <code>python3</code>)를 참조할 수 있습니다.
       </p>
     </div>
   </fieldset>

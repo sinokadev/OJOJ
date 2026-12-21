@@ -192,14 +192,26 @@ class JudgeDaemon:
             shutil.rmtree(tmp_dir, ignore_errors=True)
             raise
 
-    def run_custom_compare(self, compare_run: Path, inp: Path, ans: Path, out: Path, feedbackdir: Path) -> tuple[str, str]:
+    def run_custom_compare(
+        self,
+        compare_run: Path,
+        inp: Path,
+        ans: Path,
+        out: Path,
+        feedbackdir: Path,
+        env: dict[str, str] | None = None,
+    ) -> tuple[str, str]:
         """Run a DOMjudge output_validator (exit 42 = AC, exit 43 = WA)."""
         feedbackdir.mkdir(parents=True, exist_ok=True)
+        val_env = os.environ.copy()
+        if env:
+            val_env.update(env)
         with open(out, "rb") as fin:
             try:
                 proc = subprocess.run(
                     [str(compare_run), str(inp), str(ans), str(feedbackdir)],
                     stdin=fin,
+                    env=val_env,
                     capture_output=True,
                     timeout=self.config.compile_time_limit,
                 )
@@ -288,6 +300,8 @@ class JudgeDaemon:
         elif compare_id != "compare":
             compare_run = self.fetch_compare_executable(compare_id, j.get("compare_md5sum") or "")
         pass_limit = max(1, int(j.get("pass_limit") or 1)) if compare_run is not None else 1
+        submission_lang = str(j.get("langid") or lang.langid)
+        validator_env = {"OJ_SUBMISSION_LANG": submission_lang}
 
         final = "correct"
         for idx, tc in enumerate(testcases, 1):
@@ -331,6 +345,7 @@ class JudgeDaemon:
                         ),
                         stderr=err,
                         interactor_timeout=max(self.config.compile_time_limit, (tl * 2 + 1) * 2 + 5),
+                        interactor_env=validator_env,
                     )
                     last_res = res
                     max_cpu = max(max_cpu, res.cpu_time)
@@ -382,7 +397,7 @@ class JudgeDaemon:
                             if not out.exists():
                                 out.write_bytes(b"")
                             result, diff = self.run_custom_compare(
-                                compare_run, cur_input, ans, out, feedbackdir
+                                compare_run, cur_input, ans, out, feedbackdir, env=validator_env
                             )
                         else:
                             actual = out.read_bytes() if out.exists() else b""

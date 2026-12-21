@@ -62,6 +62,7 @@ class Problem(Base):
     validator_files_json: Mapped[str] = mapped_column(Text, nullable=False, default="", server_default="")
     statement_pdf: Mapped[str] = mapped_column(Text, nullable=False, default="", server_default="")
     prefer_pdf: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    allowed_languages: Mapped[str | None] = mapped_column(Text, nullable=True, default=None)
     created_at: Mapped[str] = mapped_column(Text, nullable=False)
     updated_at: Mapped[str] = mapped_column(Text, nullable=False)
 

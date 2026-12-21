@@ -144,6 +144,7 @@ class Sandbox:
         stderr: Path | None = None,
         interactor_timeout: float = 30.0,
         env: dict[str, str] | None = None,
+        interactor_env: dict[str, str] | None = None,
         drop_privileges: bool = True,
     ) -> tuple[RunResult, int, bool, bytes]:
         """Run submission under runguard connected via bidirectional pipes to an interactor.
@@ -183,6 +184,10 @@ class Sandbox:
         if env:
             run_env.update(env)
 
+        val_env = os.environ.copy()
+        if interactor_env:
+            val_env.update(interactor_env)
+
         to_sub_r, to_sub_w = os.pipe()
         to_val_r, to_val_w = os.pipe()
         sub_proc: subprocess.Popen | None = None
@@ -203,6 +208,7 @@ class Sandbox:
                 stdin=to_val_r,
                 stdout=to_sub_w,
                 stderr=val_err_f,
+                env=val_env,
                 close_fds=True,
             )
             # Parent must close all pipe ends so EOF propagates cleanly between child processes
