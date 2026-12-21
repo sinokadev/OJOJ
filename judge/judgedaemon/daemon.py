@@ -256,24 +256,28 @@ class JudgeDaemon:
         (workdir / lang.source_name).write_bytes(src)
 
         # 2. compile
-        compile_out = workdir / "compile.out"
-        res = self.sandbox.run(
-            lang.compile_cmd,
-            workdir,
-            Limits(
-                cpu_seconds=self.config.compile_time_limit,
-                wall_seconds=self.config.compile_time_limit * 2,
-                memory_bytes=self.config.compile_memory_bytes,
-                fsize_bytes=256 * 1024 * 1024,
-            ),
-            stdout=compile_out,
-            stderr=compile_out,
-            drop_privileges=False,
-        )
-        compile_text = _read_tail(compile_out).decode("utf-8", "replace").replace(str(workdir) + "/", "")
-        compile_ok = res.ok and not res.timelimit
-        if res.timelimit:
-            compile_text += "\nCompilation time limit exceeded."
+        if lang.compile_cmd:
+            compile_out = workdir / "compile.out"
+            res = self.sandbox.run(
+                lang.compile_cmd,
+                workdir,
+                Limits(
+                    cpu_seconds=self.config.compile_time_limit,
+                    wall_seconds=self.config.compile_time_limit * 2,
+                    memory_bytes=self.config.compile_memory_bytes,
+                    fsize_bytes=256 * 1024 * 1024,
+                ),
+                stdout=compile_out,
+                stderr=compile_out,
+                drop_privileges=False,
+            )
+            compile_text = _read_tail(compile_out).decode("utf-8", "replace").replace(str(workdir) + "/", "")
+            compile_ok = res.ok and not res.timelimit
+            if res.timelimit:
+                compile_text += "\nCompilation time limit exceeded."
+        else:
+            compile_ok = True
+            compile_text = ""
         self.api.update_judging(host, jid, compile_ok, compile_text)
         if not compile_ok:
             log.info("j%s: compile error", jid)

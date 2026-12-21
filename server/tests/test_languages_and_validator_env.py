@@ -759,5 +759,281 @@ class SandboxBoundaryExecutableWrapperTests(unittest.TestCase):
         self.assertEqual(self._run_under_stripped_env(run_path_cpp).returncode, 43)
 
 
+class TextLanguageTests(unittest.TestCase):
+    def setUp(self) -> None:
+        ratelimit.reset()
+        self._tmpdir = tempfile.TemporaryDirectory()
+        self.tmp = Path(self._tmpdir.name)
+        self._orig = (
+            config.DATA_DIR,
+            config.DB_PATH,
+            config.TESTCASE_DIR,
+            config.ASSETS_DIR,
+            config.SECRET_KEY_FILE,
+            config.RESTAPI_SECRET_FILE,
+            config.CONFIG_FILE,
+        )
+        config.DATA_DIR = self.tmp
+        config.DB_PATH = self.tmp / "oj.sqlite3"
+        config.TESTCASE_DIR = self.tmp / "testcases"
+        config.ASSETS_DIR = self.tmp / "assets"
+        config.SECRET_KEY_FILE = self.tmp / "secret_key"
+        config.RESTAPI_SECRET_FILE = self.tmp / "restapi.secret"
+        config.CONFIG_FILE = self.tmp / "config.toml"
+
+        self._env_patch = mock.patch.dict(os.environ, {"OJ_HTTPS_ONLY": "false"}, clear=False)
+        self._env_patch.start()
+
+        db.init_db()
+        session = db.open_session()
+        try:
+            ts = db.now()
+            pw = security.hash_password("password123")
+            with db.transaction(session):
+                session.add_all([
+                    User(username="admin", password_hash=pw, is_admin=1, created_at=ts),
+                    User(username="alice", password_hash=pw, is_admin=0, created_at=ts),
+                ])
+        finally:
+            session.close()
+
+        self.app = main.create_app()
+        self.runguard = build_runguard(self.tmp / "rg_cache")
+        self.sandbox = Sandbox(self.runguard)
+
+    def tearDown(self) -> None:
+        self._env_patch.stop()
+        db.reset_engine()
+        (
+            config.DATA_DIR,
+            config.DB_PATH,
+            config.TESTCASE_DIR,
+            config.ASSETS_DIR,
+            config.SECRET_KEY_FILE,
+            config.RESTAPI_SECRET_FILE,
+            config.CONFIG_FILE,
+        ) = self._orig
+        self._tmpdir.cleanup()
+        ratelimit.reset()
+
+    def _login(self, client: _SimpleAsgiClient, username: str) -> str:
+        st, _, html = client.get("/login")
+        self.assertEqual(st, 200)
+        csrf = _extract_csrf(html)
+        st, _, _ = client.post("/login", {"csrf_token": csrf, "username": username, "password": "password123"})
+        self.assertEqual(st, 303)
+        st, _, html2 = client.get("/problems")
+        self.assertEqual(st, 200)
+        return _extract_csrf(html2)
+
+    def test_text_language_web_submit_restriction_and_domjudge_api(self) -> None:
+        admin = _SimpleAsgiClient(self.app)
+        alice = _SimpleAsgiClient(self.app)
+        admin_csrf = self._login(admin, "admin")
+        alice_csrf = self._login(alice, "alice")
+
+        # Languages API exposes text
+        langs_api = jh_routes.languages()
+        text_api = next((x for x in langs_api if x["id"] == "text"), None)
+        self.assertIsNotNone(text_api)
+        assert text_api is not None
+        self.assertEqual(text_api["name"], "Text")
+        self.assertEqual(text_api["extensions"], ["txt"])
+
+        # Restrict problem 1000 to text only
+        st, _, _ = admin.post(
+            "/admin/problems/1000/edit",
+            {
+                "csrf_token": admin_csrf,
+                "title": "Output Only",
+                "source": "OJOJ",
+                "author": "",
+                "category": "OFFICIAL",
+                "time_limit": "1.0",
+                "memory_limit": "128",
+                "is_public": "1",
+                "is_special_judge": "0",
+                "allowed_languages": "text",
+                "description": "desc",
+                "input_spec": "in",
+                "output_spec": "out",
+                "hint": "",
+            },
+        )
+        self.assertEqual(st, 303)
+
+        st, _, sub_html = alice.get("/problems/1000/submit")
+        self.assertEqual(st, 200)
+        self.assertIn('value="text"', sub_html)
+        self.assertIn('data-hljs="plaintext"', sub_html)
+        self.assertNotIn('value="cpp17"', sub_html)
+
+        # Submit text answer
+        st, _, _ = alice.post(
+            "/problems/1000/submit",
+            {"csrf_token": alice_csrf, "language": "text", "source": "Hello, OJOJ!\n42"},
+        )
+        self.assertEqual(st, 303)
+
+        session = db.open_session()
+        try:
+            sub = session.scalar(select(Submission).order_by(Submission.id.desc()))
+            assert sub is not None
+            self.assertEqual(sub.language, "text")
+
+            # Source endpoint returns main.txt
+            src_files = jh_routes.get_files_source(sub.id, conn=session)
+            self.assertEqual(src_files[0]["filename"], "main.txt")
+            self.assertEqual(base64.b64decode(src_files[0]["content"]).decode("utf-8"), "Hello, OJOJ!\n42")
+
+            # DOMjudge fetch-work assigns text compile script with matching immutable hash
+            req = Request(
+                {
+                    "type": "http",
+                    "asgi": {"version": "3.0"},
+                    "http_version": "1.1",
+                    "method": "POST",
+                    "scheme": "http",
+                    "path": "/api/v4/judgehosts/fetch-work",
+                    "raw_path": b"/api/v4/judgehosts/fetch-work",
+                    "query_string": b"hostname=jh-text-test",
+                    "headers": [],
+                }
+            )
+            tasks = asyncio.run(jh_routes.fetch_work(req, session))
+            self.assertGreaterEqual(len(tasks), 1)
+            self.assertEqual(tasks[0]["compile_script_id"], "text")
+            compile_cfg = json.loads(tasks[0]["compile_config"])
+            self.assertEqual(compile_cfg["language_extensions"], ["txt"])
+            self.assertEqual(compile_cfg["hash"], executables.get_immutable_hash("text"))
+        finally:
+            session.close()
+
+    def test_domjudge_text_compile_executable_preserves_exact_content(self) -> None:
+        res = executables.get_executable("text")
+        self.assertIsNotNone(res)
+        assert res is not None
+        zip_bytes, _ = res
+
+        comp_dir = self.tmp / "domjudge_text_compile"
+        comp_dir.mkdir(parents=True, exist_ok=True)
+        with zipfile.ZipFile(io.BytesIO(zip_bytes)) as zf:
+            for info in zf.infolist():
+                out = comp_dir / info.filename
+                out.write_bytes(zf.read(info))
+                out.chmod(0o755 if ((info.external_attr >> 16) & 0o111) else 0o644)
+
+        tricky_payload = b"Hello $HOME `uname` \"quoted\" 'single'\nEOF\n\xed\x95\x9c\xea\xb8\x80 no-newline"
+        (comp_dir / "main.txt").write_bytes(tricky_payload)
+
+        proc = subprocess.run(
+            [str(comp_dir / "run"), "program", "131072", "main.txt"],
+            cwd=str(comp_dir),
+            capture_output=True,
+            timeout=10,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr.decode("utf-8", "replace"))
+        program_path = comp_dir / "program"
+        self.assertTrue(program_path.exists() and os.access(program_path, os.X_OK))
+
+        run_proc = subprocess.run(
+            ["./program"],
+            cwd=str(comp_dir),
+            input=b"ignored stdin\n",
+            capture_output=True,
+            timeout=10,
+        )
+        self.assertEqual(run_proc.returncode, 0)
+        self.assertEqual(run_proc.stdout, tricky_payload)
+
+    def test_builtin_judgedaemon_judges_text_default_and_custom_validator(self) -> None:
+        # 1. Default compare: matching output -> correct, mismatch -> wrong-answer
+        for expected_verdict, submitted in (("correct", b"hello world\n42\n"), ("wrong-answer", b"wrong\n")):
+            api = _FakeJudgeAPI(source=submitted, validator_script=b"", tc_in=b"unused\n", tc_out=b"hello world\n42\n")
+            dcfg = DaemonConfig(
+                hostname="test-jh",
+                poll_interval=0.1,
+                work_dir=self.tmp / f"work-text-{expected_verdict}",
+                cache_dir=self.tmp / f"cache-text-{expected_verdict}",
+            )
+            daemon = JudgeDaemon(api, self.sandbox, dcfg)
+            job = {
+                "judgingid": 1,
+                "submitid": 1,
+                "cid": 1,
+                "probid": 1000,
+                "langid": "text",
+                "compile_script": "text",
+                "maxruntime": 2.0,
+                "memlimit": 256 * 1024,
+                "outputlimit": 64 * 1024,
+                "pass_limit": 1,
+                "combined_run_compare": False,
+                "run": "run",
+                "compare": "compare",
+                "run_md5sum": "",
+                "compare_md5sum": "",
+                "testcases": {
+                    "1": {
+                        "testcaseid": 1,
+                        "rank": 1,
+                        "md5sum_input": hashlib.md5(api.tc_in).hexdigest(),
+                        "md5sum_output": hashlib.md5(api.tc_out).hexdigest(),
+                    }
+                },
+            }
+            daemon.judge(job)
+            self.assertTrue(api.compile_ok)
+            self.assertEqual(len(api.runs), 1)
+            self.assertEqual(api.runs[0]["runresult"], expected_verdict)
+
+        # 2. Custom validator receives exact text output + OJ_SUBMISSION_LANG=text
+        val = (
+            "#!/usr/bin/env python3\n"
+            "import os, sys\n"
+            "out = sys.stdin.read()\n"
+            "if os.environ.get('OJ_SUBMISSION_LANG') == 'text' and out == 'exact $text':\n"
+            "    sys.exit(42)\n"
+            "sys.exit(43)\n"
+        ).encode("utf-8")
+        api_val = _FakeJudgeAPI(source=b"exact $text", validator_script=val)
+        dcfg_val = DaemonConfig(
+            hostname="test-jh",
+            poll_interval=0.1,
+            work_dir=self.tmp / "work-text-val",
+            cache_dir=self.tmp / "cache-text-val",
+        )
+        daemon_val = JudgeDaemon(api_val, self.sandbox, dcfg_val)
+        job_val = {
+            "judgingid": 2,
+            "submitid": 2,
+            "cid": 1,
+            "probid": 1000,
+            "langid": "text",
+            "compile_script": "text",
+            "maxruntime": 2.0,
+            "memlimit": 256 * 1024,
+            "outputlimit": 64 * 1024,
+            "pass_limit": 1,
+            "combined_run_compare": False,
+            "run": "run",
+            "compare": "compare_p1000",
+            "run_md5sum": "",
+            "compare_md5sum": api_val.exec_md5,
+            "testcases": {
+                "1": {
+                    "testcaseid": 1,
+                    "rank": 1,
+                    "md5sum_input": hashlib.md5(api_val.tc_in).hexdigest(),
+                    "md5sum_output": hashlib.md5(api_val.tc_out).hexdigest(),
+                }
+            },
+        }
+        daemon_val.judge(job_val)
+        self.assertTrue(api_val.compile_ok)
+        self.assertEqual(len(api_val.runs), 1)
+        self.assertEqual(api_val.runs[0]["runresult"], "correct")
+
+
 if __name__ == "__main__":
     unittest.main()

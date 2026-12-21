@@ -62,6 +62,10 @@ time_extra = 0.0
 # 언어별 추가 시간을 주려면 예: time_factor = 3.0, time_extra = 2.0
 time_factor = 1.0
 time_extra = 0.0
+
+[languages.text]
+time_factor = 1.0
+time_extra = 0.0
 """
 
 _config_cache: tuple[str, int | None, dict] = ("", None, {})
@@ -280,6 +284,15 @@ LANGUAGES: dict[str, dict] = {
         "time_factor": 1.0,
         "time_extra": 0.0,
         "hljs": "python",
+        "template": "",
+    },
+    "text": {
+        "name": "Text",
+        "extensions": ["txt"],
+        "filename": "main.txt",
+        "time_factor": 1.0,
+        "time_extra": 0.0,
+        "hljs": "plaintext",
         "template": "",
     },
 }

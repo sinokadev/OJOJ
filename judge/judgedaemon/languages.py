@@ -25,6 +25,7 @@ class Language:
 def build_languages(python: str | None = None, gxx: str | None = None) -> dict[str, Language]:
     py = python or shutil.which("python3") or "python3"
     cxx = gxx or shutil.which("g++") or "g++"
+    cat = shutil.which("cat") or "/bin/cat"
     check_py = (
         "import sys\n"
         "src = open(sys.argv[1], 'rb').read()\n"
@@ -43,6 +44,12 @@ def build_languages(python: str | None = None, gxx: str | None = None) -> dict[s
             compile_cmd=[py, "-c", check_py, "main.py"],
             run_cmd=[py, "-B", "main.py"],
             as_slack_bytes=128 * 1024 * 1024,
+        ),
+        "text": Language(
+            langid="text",
+            source_name="main.txt",
+            compile_cmd=[],
+            run_cmd=[cat, "--", "main.txt"],
         ),
     }
 

@@ -13,7 +13,7 @@ Forgejo처럼 개인이나 소규모 팀이 직접 설치해 사용할 수 있�
   - 최초 실행 시 **1000번 `A+B`** 문제와 테스트케이스 5개가 자동으로 생성됩니다.
 - **코드 제출 및 채점**
   - 파일 업로드 없이 코드 복붙 제출 + `highlight.js` 기반 코드 하이라이팅 에디터
-  - 지원 언어: **C++17** (`g++ -std=gnu++17 -O2`), **Python 3**
+  - 지원 언어: **C++17** (`g++ -std=gnu++17 -O2`), **Python 3**, **Text** (제출 텍스트 그대로 출력)
   - 채점 결과: `AC`, `WA`, `TLE`, `MLE`, `OLE`, `RE`, `CE`
   - 채점 격리: C로 작성된 `runguard` 헬퍼(`subprocess` + `setrlimit` + `wait4` 기반 CPU/Wall 시간 및 RSS 메모리 측정)
 - **채점 현황 & 유저 프로필**
@@ -54,7 +54,7 @@ OJOJ/
 │       ├── __main__.py          # CLI 엔트리포인트
 │       ├── api.py               # DOMjudge 호환 REST 클라이언트
 │       ├── daemon.py            # next-judging 폴링 및 채점 루프
-│       ├── languages.py         # C++17, Python 3 컴파일/실행 스펙
+│       ├── languages.py         # C++17, Python 3, Text 컴파일/실행 스펙
 │       ├── sandbox.py           # runguard 빌드/실행 및 판정 분류
 │       └── runguard.c           # rlimit + wait4 기반 실행 감시 도구
 └── data/                        # 공통 런타임 데이터 (git 제외)

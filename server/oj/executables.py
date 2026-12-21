@@ -32,6 +32,20 @@ chmod a+x "$DEST"
 exit 0
 """
 
+TEXT_COMPILE = """#!/bin/sh
+DEST="$1" ; shift
+MEMLIMIT="$1" ; shift
+MAINSOURCE="$1"
+cp -- "$MAINSOURCE" "${DEST}.txt" || exit 1
+chmod a+r "${DEST}.txt" || exit 1
+cat > "$DEST" <<'EOF'
+#!/bin/sh
+exec cat -- "$0.txt"
+EOF
+chmod a+x "$DEST"
+exit 0
+"""
+
 DEFAULT_RUN = """#!/bin/sh
 TESTIN="$1" ; shift
 PROGRAMOUT="$1" ; shift
@@ -91,6 +105,7 @@ exec g++ -O2 -std=gnu++17 -Wall -pipe -o run validator.cpp
 SCRIPTS: dict[str, str] = {
     "cpp17": CPP17_COMPILE,
     "python3": PYTHON3_COMPILE,
+    "text": TEXT_COMPILE,
     "run": DEFAULT_RUN,
     "compare": DEFAULT_COMPARE,
 }
