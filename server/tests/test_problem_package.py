@@ -1041,6 +1041,7 @@ class AdminImportRouteTests(_TempDBTestCase):
         zip_bytes: bytes,
         filename: str,
         source: str = "",
+        note: str = "",
         accept: str = "text/html",
     ) -> Request:
         boundary = "----OJOJTestBoundary12345"
@@ -1048,6 +1049,7 @@ class AdminImportRouteTests(_TempDBTestCase):
             f"--{boundary}\r\nContent-Disposition: form-data; name=\"category\"\r\n\r\nOFFICIAL\r\n".encode(),
             f"--{boundary}\r\nContent-Disposition: form-data; name=\"is_public\"\r\n\r\n1\r\n".encode(),
             f"--{boundary}\r\nContent-Disposition: form-data; name=\"source\"\r\n\r\n{source}\r\n".encode(),
+            f"--{boundary}\r\nContent-Disposition: form-data; name=\"note\"\r\n\r\n{note}\r\n".encode(),
             (
                 f"--{boundary}\r\n"
                 f'Content-Disposition: form-data; name="package"; filename="{filename}"\r\n'
@@ -1134,6 +1136,42 @@ class AdminImportRouteTests(_TempDBTestCase):
         assert row is not None
         self.assertEqual(row.title, "Single Prob")
         self.assertEqual(row.source, "My Override 2025")
+
+    def test_route_contest_and_single_common_note_override(self) -> None:
+        common_note = "공통 노트: **표준 입출력**으로 제출하세요."
+        entries: dict[str, bytes | str] = {
+            "problems.yaml": "- id: p1\n  label: A\n- id: p2\n  label: B\n",
+        }
+        entries.update(_prefixed("p1", _basic_problem_files(yaml_text="name: P1\n")))
+        entries.update(_prefixed("p2", _basic_problem_files(yaml_text="name: P2\n")))
+        req = self._make_multipart_request(
+            zip_bytes=_make_zip(entries),
+            filename="ioi2024.zip",
+            source="IOI 2024",
+            note=common_note,
+            accept="application/json",
+        )
+        resp = asyncio.run(admin_routes.import_problem_package(req, self.conn))
+        self.assertEqual(resp.status_code, 200)
+        payload = json.loads(resp.body.decode("utf-8"))
+        self.assertEqual(len(payload["imported"]), 2)
+        for item in payload["imported"]:
+            p = self.conn.get(Problem, item["problem_id"])
+            assert p is not None
+            self.assertEqual(p.note, common_note)
+
+        # Single package with common note override
+        req_single = self._make_multipart_request(
+            zip_bytes=_make_zip(_basic_problem_files(yaml_text="name: Single Note Prob\n")),
+            filename="single_note.zip",
+            note="단일 문제 노트",
+            accept="text/html",
+        )
+        resp_single = asyncio.run(admin_routes.import_problem_package(req_single, self.conn))
+        self.assertEqual(resp_single.status_code, 303)
+        latest = self.conn.scalar(select(Problem).order_by(Problem.id.desc()).limit(1))
+        assert latest is not None
+        self.assertEqual(latest.note, "단일 문제 노트")
 
 
 if __name__ == "__main__":

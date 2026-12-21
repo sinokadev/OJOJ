@@ -23,6 +23,9 @@
   <datalist id="author-usernames">
     {% for uname in usernames %}<option value="{{ uname }}">{% endfor %}
   </datalist>
+  <label>공통 노트 (선택) <span class="muted small">(입력 시 패키지 내 모든 문제의 노트 섹션에 일괄 적용 · PDF 보기에서도 표시 · Markdown/HTML/KaTeX 지원)</span>
+    <textarea name="note" rows="4" placeholder="예: 이 대회의 문제는 표준 입출력 형식으로 제출해야 합니다.">{{ form_data.note or '' }}</textarea>
+  </label>
   <div class="row">
     <label>문제 구분
       <select name="category">

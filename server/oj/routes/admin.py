@@ -266,6 +266,7 @@ def import_problem_form(request: Request, conn: Session = Depends(get_db)):
             "id": "",
             "source": "",
             "author": "",
+            "note": "",
             "category": "OFFICIAL",
             "is_public": True,
             "is_preparing": False,
@@ -283,6 +284,7 @@ async def import_problem_package(request: Request, conn: Session = Depends(get_d
     pid_raw = str(form.get("id") or "").strip()
     source_override = str(form.get("source") or "").strip()
     author_override = _normalize_authors(str(form.get("author") or ""))
+    note_override = str(form.get("note") or "").replace("\r\n", "\n")
     category = str(form.get("category") or "OFFICIAL").strip().upper()
     is_public = bool(form.get("is_public"))
     is_preparing = bool(form.get("is_preparing"))
@@ -291,6 +293,7 @@ async def import_problem_package(request: Request, conn: Session = Depends(get_d
         "id": pid_raw,
         "source": source_override,
         "author": author_override,
+        "note": note_override,
         "category": category,
         "is_public": is_public,
         "is_preparing": is_preparing,
@@ -338,6 +341,7 @@ async def import_problem_package(request: Request, conn: Session = Depends(get_d
                 is_preparing=is_preparing,
                 source_override=source_override,
                 author_override=author_override,
+                note_override=note_override,
                 stop_on_error=False,
                 filename=upload.filename or "",
                 prefer_pdf=prefer_pdf,
@@ -427,6 +431,7 @@ async def import_problem_package(request: Request, conn: Session = Depends(get_d
             problem_id=pid_override,
             source_override=source_override,
             author_override=author_override,
+            note_override=note_override,
             prefer_pdf=prefer_pdf,
         )
     except problem_package.PackageImportError as e:

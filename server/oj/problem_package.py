@@ -3163,6 +3163,7 @@ def _import_parsed_package(
     is_preparing: bool = False,
     problem_id: int | None = None,
     author: str = "",
+    note: str = "",
     prefer_pdf: bool = False,
 ) -> dict:
     """Atomically insert a single ParsedPackage into DB, testcase store, and judgehost executable store."""
@@ -3208,6 +3209,7 @@ def _import_parsed_package(
                     input_spec=input_spec,
                     output_spec=output_spec,
                     hint=hint,
+                    note=(note or "").replace("\r\n", "\n"),
                     time_limit_ms=pkg.time_limit_ms,
                     memory_limit_mb=pkg.memory_limit_mb,
                     is_public=1 if is_public else 0,
@@ -3291,6 +3293,7 @@ def import_package(
     problem_id: int | None = None,
     source_override: str = "",
     author_override: str = "",
+    note_override: str = "",
     prefer_pdf: bool = False,
 ) -> dict:
     """Parse and atomically import a single ICPC/DOMjudge package into DB and judgehost executable store."""
@@ -3307,6 +3310,7 @@ def import_package(
         is_preparing=is_preparing,
         problem_id=problem_id,
         author=author_override,
+        note=note_override,
         prefer_pdf=prefer_pdf,
     )
 
@@ -3320,6 +3324,7 @@ def import_contest_package(
     is_preparing: bool = False,
     source_override: str = "",
     author_override: str = "",
+    note_override: str = "",
     stop_on_error: bool = False,
     filename: str = "",
     prefer_pdf: bool = False,
@@ -3349,6 +3354,7 @@ def import_contest_package(
                 is_public=is_public,
                 is_preparing=is_preparing,
                 author=author_override,
+                note=note_override,
                 prefer_pdf=prefer_pdf,
             )
             res["id"] = pkg.problem_key
