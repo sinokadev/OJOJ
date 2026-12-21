@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
 import io
+import json
 import os
 import re
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -15,9 +18,11 @@ from pathlib import Path
 from unittest import mock
 
 from sqlalchemy import func, select
+from starlette.requests import Request
 
-from oj import config, db, main, ratelimit, security
-from oj.models import Problem, SchemaMigration, Submission, User
+from oj import config, db, executables, main, ratelimit, security, testcases
+from oj.models import Problem, SchemaMigration, Submission, Testcase, User
+from oj.routes import judgehost_api as jh_routes
 
 from tests.test_board import _SimpleAsgiClient, _extract_csrf
 
@@ -308,24 +313,27 @@ class ValidatorSubmissionLangEnvTests(unittest.TestCase):
             "#!/usr/bin/env python3\n"
             "import os, sys\n"
             "assert os.environ.get('PATH'), 'existing env PATH must be preserved'\n"
+            "assert 'OJ_TEST_HOST_SECRET' not in os.environ, 'host env must not leak'\n"
             "sys.exit(42 if os.environ.get('OJ_SUBMISSION_LANG') == 'python3' else 43)\n"
         ).encode("utf-8")
 
-        run_py = self._run_judge_case(langid="python3", source=b"print(1)\n", validator_script=val)
-        self.assertEqual(run_py["runresult"], "correct")
+        with mock.patch.dict(os.environ, {"OJ_TEST_HOST_SECRET": "must-not-leak"}, clear=False):
+            run_py = self._run_judge_case(langid="python3", source=b"print(1)\n", validator_script=val)
+            self.assertEqual(run_py["runresult"], "correct")
 
-        run_cpp = self._run_judge_case(
-            langid="cpp17",
-            source=b"#include <iostream>\nint main(){std::cout << 1 << '\\n';}\n",
-            validator_script=val,
-        )
-        self.assertEqual(run_cpp["runresult"], "wrong-answer")
+            run_cpp = self._run_judge_case(
+                langid="cpp17",
+                source=b"#include <iostream>\nint main(){std::cout << 1 << '\\n';}\n",
+                validator_script=val,
+            )
+            self.assertEqual(run_cpp["runresult"], "wrong-answer")
 
     def test_multipass_validator_receives_submission_lang_on_every_pass(self) -> None:
         val = (
             "#!/usr/bin/env python3\n"
             "import os, sys\n"
             "fb = sys.argv[3]\n"
+            "assert 'OJ_TEST_HOST_SECRET' not in os.environ, 'host env must not leak'\n"
             "if os.environ.get('OJ_SUBMISSION_LANG') != 'python3':\n"
             "    sys.exit(43)\n"
             "marker = os.path.join(fb, 'pass1.done')\n"
@@ -336,19 +344,21 @@ class ValidatorSubmissionLangEnvTests(unittest.TestCase):
             "sys.exit(42 if sys.stdin.read().strip() == '2' else 43)\n"
         ).encode("utf-8")
 
-        run_mp = self._run_judge_case(
-            langid="python3",
-            source=b"import sys\nprint(sys.stdin.read().strip())\n",
-            validator_script=val,
-            pass_limit=2,
-        )
-        self.assertEqual(run_mp["runresult"], "correct")
+        with mock.patch.dict(os.environ, {"OJ_TEST_HOST_SECRET": "must-not-leak"}, clear=False):
+            run_mp = self._run_judge_case(
+                langid="python3",
+                source=b"import sys\nprint(sys.stdin.read().strip())\n",
+                validator_script=val,
+                pass_limit=2,
+            )
+            self.assertEqual(run_mp["runresult"], "correct")
 
     def test_interactive_validator_receives_submission_lang_and_preserves_env(self) -> None:
         interactor = (
             "#!/usr/bin/env python3\n"
             "import os, sys\n"
             "assert os.environ.get('PATH'), 'existing env PATH must be preserved'\n"
+            "assert 'OJ_TEST_HOST_SECRET' not in os.environ, 'host env must not leak'\n"
             "print('42', flush=True)\n"
             "ans = sys.stdin.readline().strip()\n"
             "if ans == '42' and os.environ.get('OJ_SUBMISSION_LANG') == 'python3':\n"
@@ -356,21 +366,245 @@ class ValidatorSubmissionLangEnvTests(unittest.TestCase):
             "sys.exit(43)\n"
         ).encode("utf-8")
 
-        run_py = self._run_judge_case(
-            langid="python3",
-            source=b"import sys\nprint(sys.stdin.readline().strip(), flush=True)\n",
-            validator_script=interactor,
-            combined=True,
-        )
-        self.assertEqual(run_py["runresult"], "correct")
+        with mock.patch.dict(os.environ, {"OJ_TEST_HOST_SECRET": "must-not-leak"}, clear=False):
+            run_py = self._run_judge_case(
+                langid="python3",
+                source=b"import sys\nprint(sys.stdin.readline().strip(), flush=True)\n",
+                validator_script=interactor,
+                combined=True,
+            )
+            self.assertEqual(run_py["runresult"], "correct")
 
-        run_cpp = self._run_judge_case(
-            langid="cpp17",
-            source=b"#include <iostream>\nint main(){int x; if(std::cin>>x) std::cout<<x<<std::endl;}\n",
-            validator_script=interactor,
-            combined=True,
+            run_cpp = self._run_judge_case(
+                langid="cpp17",
+                source=b"#include <iostream>\nint main(){int x; if(std::cin>>x) std::cout<<x<<std::endl;}\n",
+                validator_script=interactor,
+                combined=True,
+            )
+            self.assertEqual(run_cpp["runresult"], "wrong-answer")
+
+
+class SandboxBoundaryExecutableWrapperTests(unittest.TestCase):
+    """Verify OJ_SUBMISSION_LANG reaches output_validator even when runguard strips env to ['LC_CTYPE', 'PATH']."""
+
+    RUNGUARD_STRIPPED_ENV = {"LC_CTYPE": "C.UTF-8", "PATH": "/usr/local/bin:/usr/bin:/bin"}
+
+    def setUp(self) -> None:
+        self._tmpdir = tempfile.TemporaryDirectory()
+        self.tmp = Path(self._tmpdir.name)
+        self._orig = (
+            config.DATA_DIR,
+            config.DB_PATH,
+            config.TESTCASE_DIR,
+            config.ASSETS_DIR,
+            config.SECRET_KEY_FILE,
+            config.RESTAPI_SECRET_FILE,
+            config.CONFIG_FILE,
         )
-        self.assertEqual(run_cpp["runresult"], "wrong-answer")
+        config.DATA_DIR = self.tmp
+        config.DB_PATH = self.tmp / "oj.sqlite3"
+        config.TESTCASE_DIR = self.tmp / "testcases"
+        config.ASSETS_DIR = self.tmp / "assets"
+        config.SECRET_KEY_FILE = self.tmp / "secret_key"
+        config.RESTAPI_SECRET_FILE = self.tmp / "restapi.secret"
+        config.CONFIG_FILE = self.tmp / "config.toml"
+        db.init_db()
+        self.conn = db.open_session()
+
+    def tearDown(self) -> None:
+        self.conn.close()
+        db.reset_engine()
+        (
+            config.DATA_DIR,
+            config.DB_PATH,
+            config.TESTCASE_DIR,
+            config.ASSETS_DIR,
+            config.SECRET_KEY_FILE,
+            config.RESTAPI_SECRET_FILE,
+            config.CONFIG_FILE,
+        ) = self._orig
+        self._tmpdir.cleanup()
+
+    def _unpack_and_build(self, exec_id: str, subdir: str) -> Path:
+        res = executables.get_executable(exec_id, conn=self.conn)
+        self.assertIsNotNone(res)
+        assert res is not None
+        zip_bytes, _ = res
+        dest = self.tmp / subdir
+        dest.mkdir(parents=True, exist_ok=True)
+        with zipfile.ZipFile(io.BytesIO(zip_bytes)) as zf:
+            for info in zf.infolist():
+                out = dest / info.filename
+                out.parent.mkdir(parents=True, exist_ok=True)
+                out.write_bytes(zf.read(info))
+                mode = (info.external_attr >> 16) & 0o777
+                out.chmod(0o755 if (mode & 0o111) else 0o644)
+        build_script = dest / "build"
+        if build_script.exists():
+            proc = subprocess.run([str(build_script)], cwd=str(dest), capture_output=True, text=True, timeout=30)
+            self.assertEqual(proc.returncode, 0, f"build failed: {proc.stderr or proc.stdout}")
+        run_path = dest / "run"
+        self.assertTrue(run_path.exists() and os.access(run_path, os.X_OK))
+        return run_path
+
+    def _run_under_stripped_env(self, run_path: Path, stdin_bytes: bytes = b"1\n") -> subprocess.CompletedProcess[bytes]:
+        fb = self.tmp / f"fb-{run_path.parent.name}"
+        fb.mkdir(parents=True, exist_ok=True)
+        tin = self.tmp / "test.in"
+        tans = self.tmp / "test.ans"
+        tin.write_bytes(b"1\n")
+        tans.write_bytes(b"1\n")
+        return subprocess.run(
+            [str(run_path), str(tin), str(tans), str(fb)],
+            input=stdin_bytes,
+            env=dict(self.RUNGUARD_STRIPPED_ENV),
+            capture_output=True,
+            timeout=15,
+        )
+
+    def test_python3_validator_receives_only_stripped_env_plus_submission_lang(self) -> None:
+        val_code = (
+            "#!/usr/bin/env python3\n"
+            "import json, os, sys\n"
+            "keys = sorted(os.environ.keys())\n"
+            "lang = os.environ.get('OJ_SUBMISSION_LANG')\n"
+            "sys.stderr.write(json.dumps({'keys': keys, 'lang': lang}))\n"
+            "sys.exit(42 if lang == 'python3' else 43)\n"
+        )
+        with db.transaction(self.conn):
+            p = self.conn.get(Problem, config.FIRST_PROBLEM_ID)
+            assert p is not None
+            p.is_special_judge = 1
+            p.validator_lang = "python3"
+            p.validator_code = val_code
+
+        py_id = executables.problem_compare_id(config.FIRST_PROBLEM_ID, "python3")
+        cpp_id = executables.problem_compare_id(config.FIRST_PROBLEM_ID, "cpp17")
+        self.assertNotEqual(
+            executables.get_immutable_hash(py_id, conn=self.conn),
+            executables.get_immutable_hash(cpp_id, conn=self.conn),
+        )
+
+        run_py = self._unpack_and_build(py_id, "py_val_python3")
+        proc_py = self._run_under_stripped_env(run_py)
+        self.assertEqual(proc_py.returncode, 42)
+        payload_py = json.loads(proc_py.stderr.decode("utf-8"))
+        self.assertEqual(payload_py["lang"], "python3")
+        self.assertEqual(set(payload_py["keys"]) - {"PWD", "SHLVL", "_"}, {"LC_CTYPE", "OJ_SUBMISSION_LANG", "PATH"})
+
+        run_cpp = self._unpack_and_build(cpp_id, "py_val_cpp17")
+        proc_cpp = self._run_under_stripped_env(run_cpp)
+        self.assertEqual(proc_cpp.returncode, 43)
+        payload_cpp = json.loads(proc_cpp.stderr.decode("utf-8"))
+        self.assertEqual(payload_cpp["lang"], "cpp17")
+        self.assertEqual(set(payload_cpp["keys"]) - {"PWD", "SHLVL", "_"}, {"LC_CTYPE", "OJ_SUBMISSION_LANG", "PATH"})
+
+    def test_cpp17_compiled_validator_receives_submission_lang_under_stripped_env(self) -> None:
+        cpp_val = (
+            "#include <cstdlib>\n"
+            "#include <iostream>\n"
+            "#include <string>\n"
+            "int main() {\n"
+            "    const char* v = std::getenv(\"OJ_SUBMISSION_LANG\");\n"
+            "    if (v && std::string(v) == \"cpp17\") return 42;\n"
+            "    return 43;\n"
+            "}\n"
+        )
+        with db.transaction(self.conn):
+            p = self.conn.get(Problem, config.FIRST_PROBLEM_ID)
+            assert p is not None
+            p.is_special_judge = 1
+            p.validator_lang = "cpp17"
+            p.validator_code = cpp_val
+
+        run_cpp = self._unpack_and_build(
+            executables.problem_compare_id(config.FIRST_PROBLEM_ID, "cpp17"), "cpp_val_cpp17"
+        )
+        self.assertEqual(self._run_under_stripped_env(run_cpp).returncode, 42)
+
+        run_py = self._unpack_and_build(
+            executables.problem_compare_id(config.FIRST_PROBLEM_ID, "python3"), "cpp_val_python3"
+        )
+        self.assertEqual(self._run_under_stripped_env(run_py).returncode, 43)
+
+    def test_multifile_bundle_with_build_and_run_and_fetch_work_all_modes(self) -> None:
+        # Bundle resembling ICPC build + run + helper (works for interactive & multi-pass too)
+        bundle = [
+            {
+                "filename": "build",
+                "content_b64": base64.b64encode(
+                    b"#!/bin/sh\nset -e\ncp helper.py built_helper.py\nchmod +x built_helper.py\n"
+                ).decode("ascii"),
+                "is_executable": True,
+            },
+            {
+                "filename": "run",
+                "content_b64": base64.b64encode(
+                    b"#!/bin/sh\nexec python3 \"$(dirname \"$0\")/built_helper.py\" \"$@\"\n"
+                ).decode("ascii"),
+                "is_executable": True,
+            },
+            {
+                "filename": "helper.py",
+                "content_b64": base64.b64encode(
+                    b"import os, sys\nsys.exit(42 if os.environ.get('OJ_SUBMISSION_LANG') == 'python3' else 43)\n"
+                ).decode("ascii"),
+                "is_executable": False,
+            },
+        ]
+        with db.transaction(self.conn):
+            u = User(username="bob", password_hash="x", is_admin=0, created_at=db.now())
+            self.conn.add(u)
+            self.conn.flush()
+            p = self.conn.get(Problem, config.FIRST_PROBLEM_ID)
+            assert p is not None
+            p.is_special_judge = 1
+            p.is_interactive = 1
+            p.pass_limit = 2
+            p.validator_files_json = json.dumps(bundle)
+            self.conn.add(
+                Submission(
+                    problem_id=p.id,
+                    user_id=u.id,
+                    language="python3",
+                    source="print(1)",
+                    code_length=8,
+                    result="PD",
+                    submitted_at=db.now(),
+                )
+            )
+
+        req = Request(
+            {
+                "type": "http",
+                "asgi": {"version": "3.0"},
+                "http_version": "1.1",
+                "method": "POST",
+                "scheme": "http",
+                "path": "/api/v4/judgehosts/fetch-work",
+                "raw_path": b"/api/v4/judgehosts/fetch-work",
+                "query_string": b"hostname=jh-env-test",
+                "headers": [],
+            }
+        )
+        tasks = asyncio.run(jh_routes.fetch_work(req, self.conn))
+        self.assertGreaterEqual(len(tasks), 1)
+        run_exec_id = tasks[0]["run_script_id"]
+        self.assertEqual(run_exec_id, f"run_p{config.FIRST_PROBLEM_ID}_python3")
+        self.assertEqual(
+            json.loads(tasks[0]["run_config"])["hash"],
+            executables.get_immutable_hash(run_exec_id, conn=self.conn),
+        )
+
+        # Unpack, build, and execute under runguard-stripped environment
+        run_path = self._unpack_and_build(run_exec_id, "bundle_interactive_py")
+        self.assertEqual(self._run_under_stripped_env(run_path).returncode, 42)
+
+        # Same problem for cpp17 must see OJ_SUBMISSION_LANG=cpp17 -> exit 43
+        run_path_cpp = self._unpack_and_build(
+            executables.problem_run_id(config.FIRST_PROBLEM_ID, "cpp17"), "bundle_interactive_cpp"
+        )
+        self.assertEqual(self._run_under_stripped_env(run_path_cpp).returncode, 43)
 
 
 if __name__ == "__main__":

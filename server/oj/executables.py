@@ -95,18 +95,29 @@ SCRIPTS: dict[str, str] = {
     "compare": DEFAULT_COMPARE,
 }
 
-_PROBLEM_EXEC_RE = re.compile(r"^(?:compare|run)_p(\d+)$")
+_LANG_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,32}$")
+_PROBLEM_EXEC_RE = re.compile(r"^(?:compare|run)_p(\d+)(?:_([A-Za-z0-9_-]{1,32}))?$")
 _cache: dict[str, tuple[bytes, str]] = {}
 
 ExecutableFile = tuple[str, bytes, bool]  # (filename, content_bytes, is_executable)
 
 
-def problem_compare_id(problem_id: int) -> str:
-    return f"compare_p{int(problem_id)}"
+def _format_problem_exec_id(prefix: str, problem_id: int, lang_id: str | None = None) -> str:
+    base = f"{prefix}_p{int(problem_id)}"
+    if not lang_id:
+        return base
+    cleaned = str(lang_id).strip()
+    if not _LANG_ID_RE.fullmatch(cleaned):
+        raise ValueError(f"invalid submission language id for executable: {lang_id!r}")
+    return f"{base}_{cleaned}"
 
 
-def problem_run_id(problem_id: int) -> str:
-    return f"run_p{int(problem_id)}"
+def problem_compare_id(problem_id: int, lang_id: str | None = None) -> str:
+    return _format_problem_exec_id("compare", problem_id, lang_id)
+
+
+def problem_run_id(problem_id: int, lang_id: str | None = None) -> str:
+    return _format_problem_exec_id("run", problem_id, lang_id)
 
 
 def _normalize_script(code: str, default_shebang: str) -> bytes:
@@ -181,6 +192,99 @@ def _parse_validator_bundle(raw_json: str) -> list[ExecutableFile] | None:
     return out or None
 
 
+def _unique_name(existing: set[str], preferred: str) -> str:
+    if preferred not in existing:
+        existing.add(preferred)
+        return preferred
+    idx = 1
+    while f"{preferred}_{idx}" in existing:
+        idx += 1
+    name = f"{preferred}_{idx}"
+    existing.add(name)
+    return name
+
+
+def _make_lang_run_wrapper(target_name: str, lang_id: str) -> bytes:
+    """Create a POSIX /bin/sh entrypoint that exports ONLY OJ_SUBMISSION_LANG and execs the real validator."""
+    return (
+        "#!/bin/sh\n"
+        f"export OJ_SUBMISSION_LANG='{lang_id}'\n"
+        'case "$0" in\n'
+        '    */*) _oj_dir="${0%/*}" ;;\n'
+        '    *) _oj_dir="." ;;\n'
+        "esac\n"
+        f'exec "$_oj_dir/{target_name}" "$@"\n'
+    ).encode("utf-8")
+
+
+def _wrap_files_with_submission_lang(files: list[ExecutableFile], lang_id: str) -> list[ExecutableFile]:
+    """Wrap validator executable files so `./run` injects OJ_SUBMISSION_LANG inside sandbox boundaries (runguard/chroot)."""
+    if not _LANG_ID_RE.fullmatch(lang_id):
+        raise ValueError(f"invalid submission language id: {lang_id!r}")
+
+    existing_names = {name for name, _, _ in files}
+    has_build = "build" in existing_names
+    has_run = "run" in existing_names
+
+    if not has_build:
+        if not has_run:
+            return list(files)
+        target_name = _unique_name(existing_names, "_oj_validator_run")
+        wrapped: list[ExecutableFile] = []
+        for name, content, is_exec in files:
+            if name == "run":
+                wrapped.append((target_name, content, True))
+            else:
+                wrapped.append((name, content, is_exec))
+        wrapped.append(("run", _make_lang_run_wrapper(target_name, lang_id), True))
+        return wrapped
+
+    orig_build_name = _unique_name(existing_names, "_oj_orig_build")
+    target_name = _unique_name(existing_names, "_oj_validator_run")
+    orig_run_name = _unique_name(existing_names, "_oj_orig_run") if has_run else None
+
+    wrapped = []
+    for name, content, is_exec in files:
+        if name == "build":
+            wrapped.append((orig_build_name, content, True))
+        elif name == "run" and orig_run_name is not None:
+            wrapped.append((orig_run_name, content, is_exec))
+        else:
+            wrapped.append((name, content, is_exec))
+
+    wrapper_script = _make_lang_run_wrapper(target_name, lang_id).decode("utf-8")
+    restore_orig_run = (
+        f'if [ -f "$DIR/{orig_run_name}" ] && [ ! -e "$DIR/run" ]; then\n'
+        f'    mv "$DIR/{orig_run_name}" "$DIR/run"\n'
+        "fi\n"
+        if orig_run_name is not None
+        else ""
+    )
+    build_wrapper = (
+        "#!/bin/sh\n"
+        "set -e\n"
+        'DIR="$(cd "$(dirname "$0")" && pwd)"\n'
+        'cd "$DIR"\n'
+        f'if [ -e "$DIR/{target_name}" ] && grep -q "OJ_SUBMISSION_LANG=" "$DIR/run" 2>/dev/null; then\n'
+        f'    mv "$DIR/{target_name}" "$DIR/run"\n'
+        "fi\n"
+        f"{restore_orig_run}"
+        f'"$DIR/{orig_build_name}" "$@"\n'
+        'if [ ! -e "$DIR/run" ]; then\n'
+        '    echo "validator build did not produce \'run\'" >&2\n'
+        "    exit 1\n"
+        "fi\n"
+        f'mv "$DIR/run" "$DIR/{target_name}"\n'
+        f'chmod a+rx "$DIR/{target_name}"\n'
+        "cat > \"$DIR/run\" <<'__OJ_WRAPPER_EOF__'\n"
+        f"{wrapper_script}"
+        "__OJ_WRAPPER_EOF__\n"
+        'chmod 0755 "$DIR/run"\n'
+    ).encode("utf-8")
+    wrapped.append(("build", build_wrapper, True))
+    return wrapped
+
+
 def get_files(exec_id: str, conn: Session | None = None) -> list[ExecutableFile] | None:
     """Return executable files [(filename, bytes, is_executable), ...] for built-in or per-problem validators."""
     if exec_id in SCRIPTS:
@@ -190,6 +294,7 @@ def get_files(exec_id: str, conn: Session | None = None) -> list[ExecutableFile]
     if not m:
         return None
     pid = int(m.group(1))
+    lang_id = m.group(2)
 
     own_session = False
     if conn is None:
@@ -207,10 +312,15 @@ def get_files(exec_id: str, conn: Session | None = None) -> list[ExecutableFile]
         return None
     bundle = _parse_validator_bundle(problem.validator_files_json or "")
     if bundle is not None:
-        return bundle
-    if not (problem.validator_code or "").strip():
+        files = bundle
+    elif (problem.validator_code or "").strip():
+        files = _build_validator_files(problem.validator_lang or "python3", problem.validator_code)
+    else:
         return None
-    return _build_validator_files(problem.validator_lang or "python3", problem.validator_code)
+
+    if lang_id:
+        return _wrap_files_with_submission_lang(files, lang_id)
+    return files
 
 
 def get_executable(exec_id: str, conn: Session | None = None) -> tuple[bytes, str] | None:

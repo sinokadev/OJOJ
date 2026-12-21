@@ -18,7 +18,7 @@ from pathlib import Path
 
 from .api import APIError, JudgeAPI, b64
 from .languages import Language, build_languages, resolve_run_cmd
-from .sandbox import Limits, Sandbox, classify, compare_output
+from .sandbox import Limits, Sandbox, build_validator_env, classify, compare_output
 
 log = logging.getLogger("judgedaemon")
 
@@ -203,9 +203,7 @@ class JudgeDaemon:
     ) -> tuple[str, str]:
         """Run a DOMjudge output_validator (exit 42 = AC, exit 43 = WA)."""
         feedbackdir.mkdir(parents=True, exist_ok=True)
-        val_env = os.environ.copy()
-        if env:
-            val_env.update(env)
+        val_env = build_validator_env(env)
         with open(out, "rb") as fin:
             try:
                 proc = subprocess.run(

@@ -184,8 +184,12 @@ def assign_next(db: Session, hostname: str) -> dict | None:
         and ((prob.validator_code or "").strip() or (prob.validator_files_json or "").strip())
     )
     is_interactive = bool(use_spj and prob.is_interactive)
-    run_id = executables.problem_run_id(sub.problem_id) if is_interactive else "run"
-    compare_id = "compare" if is_interactive else (executables.problem_compare_id(sub.problem_id) if use_spj else "compare")
+    run_id = executables.problem_run_id(sub.problem_id, sub.language) if is_interactive else "run"
+    compare_id = (
+        "compare"
+        if is_interactive
+        else (executables.problem_compare_id(sub.problem_id, sub.language) if use_spj else "compare")
+    )
     pass_limit = max(1, int(prob.pass_limit or 1)) if use_spj else 1
     return {
         "submitid": sub.id,

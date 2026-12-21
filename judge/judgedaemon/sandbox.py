@@ -19,6 +19,24 @@ class SandboxError(RuntimeError):
     pass
 
 
+def build_validator_env(extra: dict[str, str] | None = None) -> dict[str, str]:
+    """Build a minimal, clean environment for output_validator/interactor processes.
+
+    Avoids exposing arbitrary host environment variables; passes only minimal locale/PATH
+    defaults plus explicitly allowlisted variables such as OJ_SUBMISSION_LANG.
+    """
+    val_env = {
+        "PATH": "/usr/local/bin:/usr/bin:/bin",
+        "LANG": "C.UTF-8",
+        "LC_CTYPE": "C.UTF-8",
+        "PYTHONIOENCODING": "utf-8",
+        "PYTHONDONTWRITEBYTECODE": "1",
+    }
+    if extra:
+        val_env.update(extra)
+    return val_env
+
+
 def build_runguard(cache_dir: Path, compiler: str | None = None) -> Path:
     """Compile runguard.c into cache_dir (only when the source changed)."""
     cache_dir.mkdir(parents=True, exist_ok=True)
@@ -184,9 +202,7 @@ class Sandbox:
         if env:
             run_env.update(env)
 
-        val_env = os.environ.copy()
-        if interactor_env:
-            val_env.update(interactor_env)
+        val_env = build_validator_env(interactor_env)
 
         to_sub_r, to_sub_w = os.pipe()
         to_val_r, to_val_w = os.pipe()

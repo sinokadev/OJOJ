@@ -726,23 +726,24 @@ class PartialFailureAndRollbackTests(_TempDBTestCase):
         # Interactive task
         t_inter = _fetch()
         self.assertEqual(len(t_inter), 2)
-        self.assertEqual(t_inter[0]["run_script_id"], f"run_p{inter_pid}")
+        self.assertEqual(t_inter[0]["run_script_id"], f"run_p{inter_pid}_python3")
         self.assertIsNone(t_inter[0]["compare_script_id"])
         self.assertTrue(json.loads(t_inter[0]["run_config"])["combined_run_compare"])
         self.assertTrue(json.loads(t_inter[0]["compare_config"])["combined_run_compare"])
         self.assertIsNotNone(json.loads(t_inter[0]["run_config"])["hash"])
         self.assertIsNotNone(executables.get_files(f"run_p{inter_pid}", conn=self.conn))
+        self.assertIsNotNone(executables.get_files(f"run_p{inter_pid}_python3", conn=self.conn))
 
         # Interactive multi-pass task
         t_imp = _fetch()
-        self.assertEqual(t_imp[0]["run_script_id"], f"run_p{imp_pid}")
+        self.assertEqual(t_imp[0]["run_script_id"], f"run_p{imp_pid}_python3")
         self.assertEqual(json.loads(t_imp[0]["run_config"])["pass_limit"], 2)
         self.assertTrue(json.loads(t_imp[0]["compare_config"])["combined_run_compare"])
 
         # Multi-pass task
         t_mp = _fetch()
         self.assertEqual(t_mp[0]["run_script_id"], "run")
-        self.assertEqual(t_mp[0]["compare_script_id"], f"compare_p{mp_pid}")
+        self.assertEqual(t_mp[0]["compare_script_id"], f"compare_p{mp_pid}_python3")
         self.assertEqual(json.loads(t_mp[0]["run_config"])["pass_limit"], 3)
         self.assertFalse(json.loads(t_mp[0]["compare_config"])["combined_run_compare"])
 
