@@ -43,7 +43,7 @@ _DEFAULT_CSP = (
     "font-src 'self' https://cdn.jsdelivr.net data:; "
     "img-src 'self' https://www.gravatar.com https: data: blob:; "
     "connect-src 'self' https://cdn.jsdelivr.net; "
-    "frame-src 'self'; "
+    "frame-src 'self' https://www.youtube.com https://www.youtube-nocookie.com; "
     "object-src 'none'; "
     "base-uri 'self'; "
     "form-action 'self'; "
