@@ -156,6 +156,7 @@ async def _problem_form_values(form, existing: Problem | None = None) -> tuple[d
     values["author"] = _normalize_authors(values["author"])
     values["is_public"] = 1 if form.get("is_public") else 0
     values["is_preparing"] = 1 if form.get("is_preparing") else 0
+    values["no_extra_time"] = 1 if form.get("no_extra_time") else 0
     allow_all_langs = bool(form.get("allow_all_languages"))
     selected_langs = [str(v).strip() for v in form.getlist("allowed_languages") if str(v).strip() in config.LANGUAGES]
     values["allowed_languages"] = None if (allow_all_langs or not selected_langs) else config.serialize_allowed_languages(selected_langs)
@@ -488,7 +489,7 @@ def new_problem_form(request: Request, conn: Session = Depends(get_db)):
     p = {
         "id": "", "title": "", "source": "", "author": "", "description": "", "input_spec": "", "output_spec": "",
         "hint": "", "note": "", "time_limit_ms": 1000, "memory_limit_mb": 256, "is_public": 1, "is_preparing": 0,
-        "category": "OFFICIAL", "is_special_judge": 0, "is_interactive": 0, "pass_limit": 1,
+        "category": "OFFICIAL", "is_special_judge": 0, "is_interactive": 0, "pass_limit": 1, "no_extra_time": 0,
         "validator_lang": "python3", "validator_code": "", "validator_filename": "",
         "statement_pdf": "", "prefer_pdf": 0, "allowed_languages": None,
     }
@@ -537,6 +538,7 @@ async def create_problem(request: Request, conn: Session = Depends(get_db)):
                     is_special_judge=values["is_special_judge"],
                     is_interactive=values["is_interactive"],
                     pass_limit=values["pass_limit"],
+                    no_extra_time=values["no_extra_time"],
                     validator_lang=values["validator_lang"],
                     validator_code=values["validator_code"],
                     validator_filename=values["validator_filename"],
@@ -629,6 +631,7 @@ async def edit_problem(request: Request, problem_id: int, conn: Session = Depend
         existing.is_special_judge = values["is_special_judge"]
         existing.is_interactive = values["is_interactive"]
         existing.pass_limit = values["pass_limit"]
+        existing.no_extra_time = values["no_extra_time"]
         existing.validator_lang = values["validator_lang"]
         existing.validator_code = values["validator_code"]
         existing.validator_filename = values["validator_filename"]

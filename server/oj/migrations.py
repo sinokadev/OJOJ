@@ -206,6 +206,12 @@ def _m012_problem_note(session: Session) -> None:
         session.execute(text("ALTER TABLE problems ADD COLUMN note TEXT NOT NULL DEFAULT ''"))
 
 
+def _m013_problem_no_extra_time(session: Session) -> None:
+    cols = _table_columns(session, "problems")
+    if "no_extra_time" not in cols:
+        session.execute(text("ALTER TABLE problems ADD COLUMN no_extra_time INTEGER NOT NULL DEFAULT 0"))
+
+
 MIGRATIONS: list[tuple[str, str, Callable[[Session], None]]] = [
     ("001", "user_profile_columns", _m001_user_profile_columns),
     ("002", "problem_category_and_special_judge", _m002_problem_category_and_special_judge),
@@ -219,6 +225,7 @@ MIGRATIONS: list[tuple[str, str, Callable[[Session], None]]] = [
     ("010", "board_posts", _m010_board_posts),
     ("011", "problem_allowed_languages", _m011_problem_allowed_languages),
     ("012", "problem_note", _m012_problem_note),
+    ("013", "problem_no_extra_time", _m013_problem_no_extra_time),
 ]
 
 

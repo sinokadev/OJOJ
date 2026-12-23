@@ -57,6 +57,7 @@ class Problem(Base):
     is_special_judge: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
     is_interactive: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
     pass_limit: Mapped[int] = mapped_column(Integer, nullable=False, default=1, server_default="1")
+    no_extra_time: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
     validator_lang: Mapped[str] = mapped_column(Text, nullable=False, default="python3", server_default="python3")
     validator_code: Mapped[str] = mapped_column(Text, nullable=False, default="", server_default="")
     validator_filename: Mapped[str] = mapped_column(Text, nullable=False, default="", server_default="")

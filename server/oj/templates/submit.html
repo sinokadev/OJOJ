@@ -18,7 +18,7 @@
         <option value="{{ lid }}" data-hljs="{{ lang.hljs }}" {% if lid == language %}selected{% endif %}>{{ lang.name }}</option>
       {% endfor %}
     </select>
-    <span class="muted small">시간 제한: {% for lang in allowed_languages.values() %}{{ lang.name }} {{ ((p.time_limit_ms * lang.time_factor + lang.time_extra * 1000) | int) | tl }}{% if not loop.last %}, {% endif %}{% endfor %} · 메모리 {{ p.memory_limit_mb }} MB</span>
+    <span class="muted small">시간 제한: {% for lang in allowed_languages.values() %}{{ lang.name }} {% if p.no_extra_time %}{{ p.time_limit_ms | tl }}{% else %}{{ ((p.time_limit_ms * lang.time_factor + lang.time_extra * 1000) | int) | tl }}{% endif %}{% if not loop.last %}, {% endif %}{% endfor %}{% if p.no_extra_time %} (추가 시간 없음){% endif %} · 메모리 {{ p.memory_limit_mb }} MB</span>
   </div>
   <div class="editor" data-editor>
     <pre class="editor-hl" aria-hidden="true"><code></code></pre>

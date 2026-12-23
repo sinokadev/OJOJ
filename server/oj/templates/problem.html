@@ -47,7 +47,7 @@
 <table class="table info">
   <thead><tr><th>시간 제한</th><th>메모리 제한</th><th>제출</th><th>정답</th><th>맞힌 사람</th><th>정답 비율</th></tr></thead>
   <tbody><tr>
-    <td>{{ p.time_limit_ms | tl }}</td>
+    <td>{{ p.time_limit_ms | tl }}{% if p.no_extra_time %} <span class="muted small">(추가 시간 없음)</span>{% endif %}</td>
     <td>{{ p.memory_limit_mb }} MB</td>
     <td>{{ stats.submit_count }}</td>
     <td>{{ stats.ac_count }}</td>

@@ -190,6 +190,7 @@ class ParsedPackage:
     is_special_judge: bool = False
     is_interactive: bool = False
     pass_limit: int = 1
+    no_extra_time: bool = False
     validator_lang: str = "python3"
     validator_code: str = ""
     validator_filename: str = ""
@@ -3218,6 +3219,7 @@ def _import_parsed_package(
                     is_special_judge=1 if pkg.is_special_judge else 0,
                     is_interactive=1 if pkg.is_interactive else 0,
                     pass_limit=pkg.pass_limit,
+                    no_extra_time=1 if pkg.no_extra_time else 0,
                     validator_lang=pkg.validator_lang,
                     validator_code=pkg.validator_code,
                     validator_filename=pkg.validator_filename,

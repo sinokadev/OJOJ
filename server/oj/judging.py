@@ -178,7 +178,10 @@ def assign_next(db: Session, hostname: str) -> dict | None:
         sub.result = "JG"
 
     lang = config.get_language(sub.language)
-    maxruntime = prob.time_limit_ms / 1000 * lang["time_factor"] + lang["time_extra"]
+    if prob.no_extra_time:
+        maxruntime = prob.time_limit_ms / 1000
+    else:
+        maxruntime = prob.time_limit_ms / 1000 * lang["time_factor"] + lang["time_extra"]
     use_spj = bool(
         prob.is_special_judge
         and ((prob.validator_code or "").strip() or (prob.validator_files_json or "").strip())

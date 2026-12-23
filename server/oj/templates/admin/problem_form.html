@@ -42,6 +42,9 @@
     <label class="check"><input type="checkbox" name="is_public" value="1" {% if p.is_public %}checked{% endif %}> 공개</label>
     <label class="check"><input type="checkbox" name="is_preparing" value="1" {% if p.is_preparing %}checked{% endif %}> 채점 준비중 (제출 불가)</label>
   </div>
+  <div class="row">
+    <label class="check"><input type="checkbox" name="no_extra_time" value="1" {% if p.no_extra_time %}checked{% endif %}> 추가 시간 없음 (언어별 보정 무시, 문제 시간 제한 그대로 적용)</label>
+  </div>
 
   <fieldset class="spj-fieldset">
     <legend>허용 언어 제한</legend>
