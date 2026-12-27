@@ -52,20 +52,27 @@ timezone = "Asia/Seoul"
 # 신규 회원가입 허용 여부 (false로 설정하면 기존 계정 로그인만 가능)
 allow = true
 
-# 언어별 시간 제한 보정 설정
+# 언어별 시간/메모리 제한 보정 설정
 # 최종 시간 제한 = 문제 시간 제한 * time_factor + time_extra (초)
+# 최종 메모리 제한 = 문제 메모리 제한 * memory_factor + memory_extra (MB)
 [languages.cpp17]
 time_factor = 1.0
 time_extra = 0.0
+memory_factor = 1.0
+memory_extra = 0.0
 
 [languages.python3]
-# 언어별 추가 시간을 주려면 예: time_factor = 3.0, time_extra = 2.0
+# 언어별 추가 시간/메모리 예: time_factor = 3.0, time_extra = 2.0, memory_factor = 2.0, memory_extra = 32.0
 time_factor = 1.0
 time_extra = 0.0
+memory_factor = 1.0
+memory_extra = 0.0
 
 [languages.text]
 time_factor = 1.0
 time_extra = 0.0
+memory_factor = 1.0
+memory_extra = 0.0
 """
 
 _config_cache: tuple[str, int | None, dict] = ("", None, {})
@@ -200,6 +207,12 @@ def get_site_config() -> dict:
             "time_extra": _safe_float(
                 lsec.get("time_extra"), float(base["time_extra"]), min_val=0.0, max_val=60.0
             ),
+            "memory_factor": _safe_float(
+                lsec.get("memory_factor"), float(base["memory_factor"]), min_val=0.1, max_val=20.0
+            ),
+            "memory_extra": _safe_float(
+                lsec.get("memory_extra"), float(base["memory_extra"]), min_val=0.0, max_val=4096.0
+            ),
         }
 
     name = os.environ.get("OJ_SITE_NAME") or str(site.get("name", "OJOJ")).strip() or "OJOJ"
@@ -274,6 +287,8 @@ LANGUAGES: dict[str, dict] = {
         "filename": "main.cpp",
         "time_factor": 1.0,
         "time_extra": 0.0,
+        "memory_factor": 1.0,
+        "memory_extra": 0.0,
         "hljs": "cpp",
         "template": "#include <bits/stdc++.h>\nusing namespace std;\n\nint main() {\n    \n    return 0;\n}\n",
     },
@@ -283,6 +298,8 @@ LANGUAGES: dict[str, dict] = {
         "filename": "main.py",
         "time_factor": 1.0,
         "time_extra": 0.0,
+        "memory_factor": 1.0,
+        "memory_extra": 0.0,
         "hljs": "python",
         "template": "",
     },
@@ -292,6 +309,8 @@ LANGUAGES: dict[str, dict] = {
         "filename": "main.txt",
         "time_factor": 1.0,
         "time_extra": 0.0,
+        "memory_factor": 1.0,
+        "memory_extra": 0.0,
         "hljs": "plaintext",
         "template": "",
     },
@@ -308,6 +327,8 @@ def get_languages() -> dict[str, dict]:
         if isinstance(ov, dict):
             merged["time_factor"] = ov.get("time_factor", base["time_factor"])
             merged["time_extra"] = ov.get("time_extra", base["time_extra"])
+            merged["memory_factor"] = ov.get("memory_factor", base["memory_factor"])
+            merged["memory_extra"] = ov.get("memory_extra", base["memory_extra"])
         out[lid] = merged
     return out
 

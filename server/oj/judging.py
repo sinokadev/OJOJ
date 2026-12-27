@@ -206,7 +206,7 @@ def assign_next(db: Session, hostname: str) -> dict | None:
         "entry_point": None,
         "origsubmitid": None,
         "maxruntime": round(maxruntime, 3),
-        "memlimit": prob.memory_limit_mb * 1024,
+        "memlimit": int(round((prob.memory_limit_mb * lang["memory_factor"] + lang["memory_extra"]) * 1024)),
         "outputlimit": config.DEFAULT_OUTPUT_LIMIT_KB,
         "pass_limit": pass_limit,
         "run": run_id,
