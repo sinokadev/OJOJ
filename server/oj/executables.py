@@ -233,8 +233,46 @@ def _unique_name(existing: set[str], preferred: str) -> str:
     return name
 
 
-def _make_lang_run_wrapper(target_name: str, lang_id: str) -> bytes:
-    """Create a POSIX /bin/sh entrypoint that exports ONLY OJ_SUBMISSION_LANG and execs the real validator."""
+_COMBINED_RUNPIPE_PY = (
+    "import os, subprocess, sys\n"
+    "val_bin, testin, progout, testans, _cmeta, fbdir = sys.argv[1:7]\n"
+    "sub_cmd = sys.argv[7:]\n"
+    "os.makedirs(fbdir, exist_ok=True)\n"
+    "if not os.path.exists(progout):\n"
+    "    open(progout, \"wb\").close()\n"
+    "v2s_r, v2s_w = os.pipe()\n"
+    "s2v_r, s2v_w = os.pipe()\n"
+    "try:\n"
+    "    val = subprocess.Popen([val_bin, testin, testans, fbdir], stdin=s2v_r, stdout=v2s_w)\n"
+    "    sub = subprocess.Popen(sub_cmd, stdin=v2s_r, stdout=s2v_w)\n"
+    "finally:\n"
+    "    for fd in (v2s_r, v2s_w, s2v_r, s2v_w):\n"
+    "        try:\n"
+    "            os.close(fd)\n"
+    "        except OSError:\n"
+    "            pass\n"
+    "val_rc = val.wait()\n"
+    "sub.wait()\n"
+    "sys.exit(val_rc)\n"
+)
+
+
+def _make_lang_run_wrapper(target_name: str, lang_id: str, *, is_combined: bool = False) -> bytes:
+    """Create a POSIX /bin/sh entrypoint that exports OJ_SUBMISSION_LANG and execs the real validator.
+
+    When is_combined=True (DOMjudge interactive run_p*), also adapts DOMjudge's combined run/compare
+    invocation (6+ args: testin progout testans compare.meta feedbackdir <runguard cmd...>) into
+    bidirectional pipes connected to the validator (testin testans feedbackdir).
+    """
+    combined_block = ""
+    if is_combined:
+        combined_block = (
+            'if [ "$#" -ge 6 ]; then\n'
+            "    exec python3 -c '\n"
+            f"{_COMBINED_RUNPIPE_PY}"
+            f"' \"$_oj_dir/{target_name}\" \"$@\"\n"
+            "fi\n"
+        )
     return (
         "#!/bin/sh\n"
         f"export OJ_SUBMISSION_LANG='{lang_id}'\n"
@@ -242,11 +280,14 @@ def _make_lang_run_wrapper(target_name: str, lang_id: str) -> bytes:
         '    */*) _oj_dir="${0%/*}" ;;\n'
         '    *) _oj_dir="." ;;\n'
         "esac\n"
+        f"{combined_block}"
         f'exec "$_oj_dir/{target_name}" "$@"\n'
     ).encode("utf-8")
 
 
-def _wrap_files_with_submission_lang(files: list[ExecutableFile], lang_id: str) -> list[ExecutableFile]:
+def _wrap_files_with_submission_lang(
+    files: list[ExecutableFile], lang_id: str, *, is_combined: bool = False
+) -> list[ExecutableFile]:
     """Wrap validator executable files so `./run` injects OJ_SUBMISSION_LANG inside sandbox boundaries (runguard/chroot)."""
     if not _LANG_ID_RE.fullmatch(lang_id):
         raise ValueError(f"invalid submission language id: {lang_id!r}")
@@ -265,7 +306,7 @@ def _wrap_files_with_submission_lang(files: list[ExecutableFile], lang_id: str) 
                 wrapped.append((target_name, content, True))
             else:
                 wrapped.append((name, content, is_exec))
-        wrapped.append(("run", _make_lang_run_wrapper(target_name, lang_id), True))
+        wrapped.append(("run", _make_lang_run_wrapper(target_name, lang_id, is_combined=is_combined), True))
         return wrapped
 
     orig_build_name = _unique_name(existing_names, "_oj_orig_build")
@@ -281,7 +322,7 @@ def _wrap_files_with_submission_lang(files: list[ExecutableFile], lang_id: str) 
         else:
             wrapped.append((name, content, is_exec))
 
-    wrapper_script = _make_lang_run_wrapper(target_name, lang_id).decode("utf-8")
+    wrapper_script = _make_lang_run_wrapper(target_name, lang_id, is_combined=is_combined).decode("utf-8")
     restore_orig_run = (
         f'if [ -f "$DIR/{orig_run_name}" ] && [ ! -e "$DIR/run" ]; then\n'
         f'    mv "$DIR/{orig_run_name}" "$DIR/run"\n'
@@ -348,7 +389,7 @@ def get_files(exec_id: str, conn: Session | None = None) -> list[ExecutableFile]
         return None
 
     if lang_id:
-        return _wrap_files_with_submission_lang(files, lang_id)
+        return _wrap_files_with_submission_lang(files, lang_id, is_combined=exec_id.startswith("run_p"))
     return files
 
 
