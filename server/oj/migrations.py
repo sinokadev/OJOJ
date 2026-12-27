@@ -229,6 +229,9 @@ def _m014_source_groups(session: Session) -> None:
 def _m015_auto_migrate_problem_sources(session: Session) -> None:
     from .sources import auto_migrate_sources
 
+    cols = _table_columns(session, "problems")
+    if "source_code" not in cols:
+        session.execute(text("ALTER TABLE problems ADD COLUMN source_code TEXT NOT NULL DEFAULT ''"))
     res = auto_migrate_sources(session, overwrite=False)
     log.info(
         "auto-migrated %d/%d problems into %d new source groups",
