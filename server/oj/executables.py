@@ -233,50 +233,27 @@ def _unique_name(existing: set[str], preferred: str) -> str:
     return name
 
 
-_COMBINED_RUNPIPE_PY = (
-    "import os, subprocess, sys\n"
-    "val_bin, testin, progout, testans, _cmeta, fbdir = sys.argv[1:7]\n"
-    "sub_cmd = sys.argv[7:]\n"
-    "val_bin = os.path.abspath(val_bin)\n"
-    "testin = os.path.abspath(testin)\n"
-    "testans = os.path.abspath(testans)\n"
-    "fbdir = os.path.abspath(fbdir)\n"
-    "os.makedirs(fbdir, exist_ok=True)\n"
-    "if not os.path.exists(progout):\n"
-    "    open(progout, \"wb\").close()\n"
-    "v2s_r, v2s_w = os.pipe()\n"
-    "s2v_r, s2v_w = os.pipe()\n"
-    "try:\n"
-    "    val = subprocess.Popen([val_bin, testin, testans, fbdir], stdin=s2v_r, stdout=v2s_w)\n"
-    "    sub = subprocess.Popen(sub_cmd, stdin=v2s_r, stdout=s2v_w)\n"
-    "finally:\n"
-    "    for fd in (v2s_r, v2s_w, s2v_r, s2v_w):\n"
-    "        try:\n"
-    "            os.close(fd)\n"
-    "        except OSError:\n"
-    "            pass\n"
-    "val_rc = val.wait()\n"
-    "sub.wait()\n"
-    "sys.exit(val_rc)\n"
-)
-
-
 def _make_lang_run_wrapper(target_name: str, lang_id: str, *, is_combined: bool = False) -> bytes:
     """Create a POSIX /bin/sh entrypoint that exports OJ_SUBMISSION_LANG and execs the real validator.
 
-    When is_combined=True (DOMjudge interactive run_p*), also adapts DOMjudge's combined run/compare
-    invocation (6+ args: testin progout testans compare.meta feedbackdir <runguard cmd...>) into
-    bidirectional pipes connected to the validator (testin testans feedbackdir).
+    Converts relative file/dir arguments ($1=in, $2=ans, $3=feedbackdir) to absolute paths before
+    invoking the target validator, because ICPC/DOMjudge `run` scripts frequently do
+    `cd "$(dirname "$0")"` before executing the validator script (which otherwise breaks relative
+    paths like `testdata.in` passed by DOMjudge's `runpipe`).
     """
-    combined_block = ""
-    if is_combined:
-        combined_block = (
-            'if [ "$#" -ge 6 ]; then\n'
-            "    exec python3 -c '\n"
-            f"{_COMBINED_RUNPIPE_PY}"
-            f"' \"$_oj_dir/{target_name}\" \"$@\"\n"
-            "fi\n"
-        )
+    abspath_block = (
+        "_oj_abs() {\n"
+        '    case "$1" in\n'
+        '        ""|/*) printf "%s" "$1" ;;\n'
+        '        *) printf "%s/%s" "$(pwd)" "$1" ;;\n'
+        "    esac\n"
+        "}\n"
+        'if [ "$#" -eq 3 ]; then\n'
+        '    set -- "$(_oj_abs "$1")" "$(_oj_abs "$2")" "$(_oj_abs "$3")"\n'
+        'elif [ "$#" -eq 4 ]; then\n'
+        '    set -- "$(_oj_abs "$1")" "$(_oj_abs "$2")" "$(_oj_abs "$3")" "$(_oj_abs "$4")"\n'
+        "fi\n"
+    )
     return (
         "#!/bin/sh\n"
         f"export OJ_SUBMISSION_LANG='{lang_id}'\n"
@@ -284,7 +261,7 @@ def _make_lang_run_wrapper(target_name: str, lang_id: str, *, is_combined: bool 
         '    */*) _oj_dir="${0%/*}" ;;\n'
         '    *) _oj_dir="." ;;\n'
         "esac\n"
-        f"{combined_block}"
+        f"{abspath_block}"
         f'exec "$_oj_dir/{target_name}" "$@"\n'
     ).encode("utf-8")
 
