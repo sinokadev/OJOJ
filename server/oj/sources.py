@@ -34,6 +34,11 @@ _KNOWN_ICPC_REGIONALS = frozenset({
 })
 _YEAR_END_RE = re.compile(r"^(.+?)\s+(\d{4})$")
 _OJOJ_PREFIX_RE = re.compile(r"^OJOJ\s+(.+)$", re.IGNORECASE)
+_ICPC_YEAR_MID_RE = re.compile(r"^(?:The\s+)?ICPC\s+(\d{4})\s+(.+)$", re.IGNORECASE)
+_THE_YEAR_ICPC_RE = re.compile(r"^(?:The\s+)?(\d{4})\s+(?:ACM-)?ICPC\s+(.+)$", re.IGNORECASE)
+_ASIA_REGIONAL_SITE_RE = re.compile(r"^Asia\s+Regional\s*[-–]\s*([^-–]+?)(?:\s*[-–]\s*(.+))?$", re.IGNORECASE)
+_ASIA_SITE_REGIONAL_RE = re.compile(r"^Asia\s+(.+?)\s+Regional(?:\s+Contest)?$", re.IGNORECASE)
+_DRESS_REHEARSAL_SUFFIX_RE = re.compile(r"^(.+?)\s+(Dress\s+Rehearsal)$", re.IGNORECASE)
 
 
 def slugify(name: str) -> str:
@@ -136,6 +141,27 @@ def parse_source_path(raw: str | None) -> list[str]:
         if acronym in _KNOWN_ICPC_REGIONALS or "regional" in cleaned.lower() or "icpc" in cleaned.lower():
             return ["ICPC", acronym, year]
         return [acronym, year]
+
+    # 4.5. "ICPC YYYY ..." or "The YYYY (ACM-)ICPC ..."
+    m = _ICPC_YEAR_MID_RE.match(cleaned) or _THE_YEAR_ICPC_RE.match(cleaned)
+    if m:
+        year = m.group(1)
+        rest = _TRAILING_PAREN_RE.sub("", m.group(2)).strip()
+        site_m = _ASIA_REGIONAL_SITE_RE.match(rest)
+        if site_m:
+            site = site_m.group(1).strip()
+            stage = (site_m.group(2) or "").strip()
+            path = ["ICPC", site, year]
+            if stage:
+                path.append(stage)
+            return path
+        site_m = _ASIA_SITE_REGIONAL_RE.match(rest)
+        if site_m:
+            return ["ICPC", site_m.group(1).strip(), year]
+        dr_m = _DRESS_REHEARSAL_SUFFIX_RE.match(rest)
+        if dr_m:
+            return ["ICPC", dr_m.group(1).strip(), year, dr_m.group(2).strip()]
+        return ["ICPC", rest, year] if rest else ["ICPC", year]
 
     # 5. "OJOJ ..."
     m = _OJOJ_PREFIX_RE.match(cleaned)
