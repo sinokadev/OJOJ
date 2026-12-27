@@ -34,15 +34,49 @@ class User(Base):
     board_likes: Mapped[list[BoardPostLike]] = relationship(back_populates="user", cascade="all, delete-orphan")
 
 
+class SourceGroup(Base):
+    __tablename__ = "source_groups"
+    __table_args__ = (
+        Index("idx_source_groups_parent", "parent_id", "sort_order", "name"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    name: Mapped[str] = mapped_column(Text, nullable=False)
+    slug: Mapped[str] = mapped_column(Text, nullable=False)
+    parent_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("source_groups.id", ondelete="CASCADE"), nullable=True
+    )
+    note: Mapped[str] = mapped_column(Text, nullable=False, default="", server_default="")
+    sort_order: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    created_at: Mapped[str] = mapped_column(Text, nullable=False)
+    updated_at: Mapped[str] = mapped_column(Text, nullable=False)
+
+    parent: Mapped[SourceGroup | None] = relationship(
+        "SourceGroup", remote_side=[id], back_populates="children"
+    )
+    children: Mapped[list[SourceGroup]] = relationship(
+        "SourceGroup",
+        back_populates="parent",
+        cascade="all, delete-orphan",
+        order_by="SourceGroup.sort_order, SourceGroup.name",
+    )
+    problems: Mapped[list[Problem]] = relationship(back_populates="source_group")
+
+
 class Problem(Base):
     __tablename__ = "problems"
     __table_args__ = (
         Index("idx_problems_category", "category"),
+        Index("idx_problems_source_group", "source_group_id"),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=False)
     title: Mapped[str] = mapped_column(Text, nullable=False)
     source: Mapped[str] = mapped_column(Text, nullable=False, default="", server_default="")
+    source_code: Mapped[str] = mapped_column(Text, nullable=False, default="", server_default="")
+    source_group_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("source_groups.id", ondelete="SET NULL"), nullable=True
+    )
     author: Mapped[str] = mapped_column(Text, nullable=False, default="", server_default="")
     description: Mapped[str] = mapped_column(Text, nullable=False, default="", server_default="")
     input_spec: Mapped[str] = mapped_column(Text, nullable=False, default="", server_default="")
@@ -68,6 +102,7 @@ class Problem(Base):
     created_at: Mapped[str] = mapped_column(Text, nullable=False)
     updated_at: Mapped[str] = mapped_column(Text, nullable=False)
 
+    source_group: Mapped[SourceGroup | None] = relationship(back_populates="problems")
     testcases: Mapped[list[Testcase]] = relationship(back_populates="problem", cascade="all, delete-orphan")
     submissions: Mapped[list[Submission]] = relationship(back_populates="problem", cascade="all, delete-orphan")
     board_posts: Mapped[list[BoardPost]] = relationship(back_populates="problem")

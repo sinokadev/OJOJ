@@ -135,6 +135,103 @@ main.container {
   padding-bottom: var(--sp-7);
 }
 
+/* Source groups */
+.source-breadcrumb {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  color: var(--muted);
+  margin: var(--sp-4) 0 var(--sp-2);
+}
+.source-breadcrumb .sep { color: var(--muted); opacity: 0.7; }
+.source-breadcrumb .current { color: var(--text); font-weight: 600; }
+.source-section { margin-top: var(--sp-5); }
+.source-section-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  border-bottom: 1px solid var(--border-subtle);
+  padding-bottom: var(--sp-2);
+  margin-bottom: var(--sp-3);
+}
+.source-section-head h2 { margin: 0; font-size: 17px; }
+.source-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: var(--sp-3);
+}
+.source-card {
+  display: block;
+  padding: var(--sp-3) var(--sp-4);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--bg);
+  color: var(--text);
+  transition: border-color 0.12s ease, background-color 0.12s ease;
+}
+.source-card:hover {
+  border-color: var(--primary);
+  background: var(--surface);
+  text-decoration: none;
+}
+.source-card-title {
+  font-weight: 600;
+  font-size: 15px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.source-card-meta { margin-top: 4px; }
+.source-note-card {
+  margin-top: var(--sp-3);
+  padding: var(--sp-4);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--bg);
+}
+.source-note-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: var(--sp-2);
+  padding-bottom: var(--sp-2);
+  border-bottom: 1px solid var(--border-subtle);
+  font-size: 13px;
+  color: var(--muted);
+}
+.source-edit-card {
+  text-align: left;
+  margin-bottom: var(--sp-4);
+}
+.source-admin-panel {
+  border: 1px dashed var(--border);
+  border-radius: var(--radius-md);
+  padding: var(--sp-2) var(--sp-3);
+  background: var(--surface);
+}
+.source-admin-panel summary {
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--muted);
+}
+.source-inline-form {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-2);
+  align-items: center;
+  margin-top: var(--sp-2);
+}
+.source-path-link {
+  font-size: 12px;
+  color: var(--primary);
+  font-weight: 500;
+}
+
 .footer {
   display: flex;
   align-items: center;

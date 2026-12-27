@@ -14,7 +14,7 @@ from sqlalchemy import String, case, cast, distinct, exists, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from .. import assets, config, db as db_mod, judging, ratelimit, testcases
+from .. import assets, config, db as db_mod, judging, ratelimit, sources as src_svc, testcases
 from ..db import get_db, now, transaction
 from ..markdown_render import render_markdown
 from ..models import Judgehost, Judging, JudgingRun, Problem, Submission, Testcase, User
@@ -196,6 +196,7 @@ def problem_list(
             Problem.id,
             Problem.title,
             Problem.source,
+            Problem.source_group_id,
             Problem.is_public,
             Problem.is_preparing,
             Problem.category,
@@ -219,9 +220,13 @@ def problem_list(
     ).mappings().all()
 
     my_problems = get_user_problem_states(conn, user["id"]) if user else {}
+    groups_by_id = src_svc.load_groups_map(conn)
     problems = [
         {
             **dict(r),
+            "source_group_label": src_svc.get_path_label(groups_by_id, r["source_group_id"])
+            if r["source_group_id"]
+            else "",
             "ratio": ratio(r["ac_count"], r["judged_count"]),
             "my": "solved"
             if my_problems.get(r["id"]) == "solved"
@@ -309,6 +314,11 @@ def problem_detail(
     authors = resolve_problem_authors(conn, p.author)
     allowed_languages = config.get_allowed_languages(p.allowed_languages)
     is_lang_restricted = config.parse_allowed_languages(p.allowed_languages) is not None
+    source_breadcrumb = (
+        src_svc.get_breadcrumb(src_svc.load_groups_map(conn), p.source_group_id)
+        if p.source_group_id
+        else []
+    )
     return render(
         request,
         conn,
@@ -316,6 +326,7 @@ def problem_detail(
         p=p,
         html=html,
         authors=authors,
+        source_breadcrumb=source_breadcrumb,
         samples=samples,
         has_pdf=has_pdf,
         has_md=has_md,

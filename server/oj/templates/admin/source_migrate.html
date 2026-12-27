@@ -1,0 +1,56 @@
+{% extends "base.html" %}
+{% from "_macros.html" import problem_link with context %}
+{% block title %}문자열 출처 자동 마이그레이션 - {{ site_name }}{% endblock %}
+{% block content %}
+<div class="page-head">
+  <h1>문자열 출처 자동 마이그레이션</h1>
+  <div class="actions">
+    <a class="btn" href="/sources">출처 목록</a>
+    <a class="btn" href="/admin">관리 대시보드</a>
+  </div>
+</div>
+
+<p class="muted">
+  기존 문제의 문자열 <code>source</code> 값을 분석해 계층형 출처 그룹(예: <code>ICPC &gt; NWERC &gt; 2025</code>)을 자동으로 생성하고 연결합니다.
+  원본 <code>source</code> 문자열은 그대로 보존됩니다.
+</p>
+
+<nav class="tabs" aria-label="마이그레이션 대상 선택">
+  <a class="tab {% if not overwrite %}active{% endif %}" href="/admin/sources/migrate">미분류 문제만</a>
+  <a class="tab {% if overwrite %}active{% endif %}" href="/admin/sources/migrate?overwrite=1">전체 문제 다시 계산</a>
+</nav>
+
+{% if plan %}
+<form method="post" action="/admin/sources/migrate" style="margin-bottom:16px">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  {% if overwrite %}<input type="hidden" name="overwrite" value="1">{% endif %}
+  <button class="btn btn-primary" onclick="return confirm('{{ plan | length }}개 문제를 아래 경로로 마이그레이션할까요?');">
+    {{ plan | length }}개 문제 마이그레이션 실행
+  </button>
+</form>
+
+<table class="table">
+  <thead>
+    <tr><th class="num">번호</th><th>제목</th><th>기존 출처 문자열</th><th>생성/연결될 그룹 경로</th></tr>
+  </thead>
+  <tbody>
+  {% for item in plan %}
+    <tr>
+      <td class="num">{{ problem_link(item.problem_id) }}</td>
+      <td>{{ problem_link(item.problem_id, item.title) }}</td>
+      <td class="muted">{{ item.source }}</td>
+      <td><strong>{{ item.path_label }}</strong></td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% else %}
+<div class="flash flash-info">
+  {% if overwrite %}
+    마이그레이션할 출처 문자열이 있는 문제가 없습니다.
+  {% else %}
+    미분류 상태이면서 출처 문자열이 있는 문제가 없습니다. 이미 모두 마이그레이션되었습니다!
+  {% endif %}
+</div>
+{% endif %}
+{% endblock %}

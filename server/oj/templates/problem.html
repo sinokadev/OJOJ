@@ -138,9 +138,20 @@
   </p>
   {% endif %}
 
-  {% if p.source %}
+  {% if source_breadcrumb or p.source %}
   <h2>출처</h2>
-  <p>{{ p.source }}</p>
+  <p>
+    {% if source_breadcrumb %}
+      <span class="source-breadcrumb-inline">
+        {%- for b in source_breadcrumb -%}
+          <a href="/sources/{{ b.id }}">{{ b.name }}</a>{% if not loop.last %} <span class="muted">&gt;</span> {% endif %}
+        {%- endfor -%}
+      </span>
+      {% if p.source %}<span class="muted small"> · {{ p.source }}</span>{% endif %}
+    {% else %}
+      {{ p.source }}
+    {% endif %}
+  </p>
   {% endif %}
 </section>
 {% endblock %}

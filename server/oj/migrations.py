@@ -212,6 +212,53 @@ def _m013_problem_no_extra_time(session: Session) -> None:
         session.execute(text("ALTER TABLE problems ADD COLUMN no_extra_time INTEGER NOT NULL DEFAULT 0"))
 
 
+def _m014_source_groups(session: Session) -> None:
+    bind = session.get_bind()
+    Base.metadata.create_all(
+        bind=bind,
+        tables=[Base.metadata.tables["source_groups"]],
+    )
+    cols = _table_columns(session, "problems")
+    if "source_group_id" not in cols:
+        session.execute(
+            text("ALTER TABLE problems ADD COLUMN source_group_id INTEGER REFERENCES source_groups(id) ON DELETE SET NULL")
+        )
+    session.execute(text("CREATE INDEX IF NOT EXISTS idx_problems_source_group ON problems(source_group_id)"))
+
+
+def _m015_auto_migrate_problem_sources(session: Session) -> None:
+    from .sources import auto_migrate_sources
+
+    res = auto_migrate_sources(session, overwrite=False)
+    log.info(
+        "auto-migrated %d/%d problems into %d new source groups",
+        res["migrated"],
+        res["planned"],
+        res["created_groups"],
+    )
+
+
+def _m016_problem_source_code(session: Session) -> None:
+    from .sources import extract_source_code
+
+    cols = _table_columns(session, "problems")
+    if "source_code" not in cols:
+        session.execute(text("ALTER TABLE problems ADD COLUMN source_code TEXT NOT NULL DEFAULT ''"))
+    # Backfill source_code for existing problems with trailing '(A)', '(B)', etc.
+    rows = session.execute(select(Problem.id, Problem.source, Problem.source_code)).all()
+    filled = 0
+    for pid, src, existing_code in rows:
+        if (existing_code or "").strip():
+            continue
+        code = extract_source_code(src)
+        if code:
+            session.execute(
+                update(Problem).where(Problem.id == pid).values(source_code=code)
+            )
+            filled += 1
+    log.info("backfilled source_code for %d problems", filled)
+
+
 MIGRATIONS: list[tuple[str, str, Callable[[Session], None]]] = [
     ("001", "user_profile_columns", _m001_user_profile_columns),
     ("002", "problem_category_and_special_judge", _m002_problem_category_and_special_judge),
@@ -226,6 +273,9 @@ MIGRATIONS: list[tuple[str, str, Callable[[Session], None]]] = [
     ("011", "problem_allowed_languages", _m011_problem_allowed_languages),
     ("012", "problem_note", _m012_problem_note),
     ("013", "problem_no_extra_time", _m013_problem_no_extra_time),
+    ("014", "source_groups", _m014_source_groups),
+    ("015", "auto_migrate_problem_sources", _m015_auto_migrate_problem_sources),
+    ("016", "problem_source_code", _m016_problem_source_code),
 ]
 
 

@@ -12,7 +12,7 @@ from fastapi.responses import JSONResponse, RedirectResponse, Response
 from sqlalchemy import case, distinct, func, select
 from sqlalchemy.orm import Session
 
-from .. import assets, config, judging, problem_package, testcases
+from .. import assets, config, judging, problem_package, sources as src_svc, testcases
 from ..db import get_db, next_problem_id, now, transaction
 from ..models import Judgehost, Problem, Submission, Testcase, User
 from ..security import flash, require_admin, verify_csrf
@@ -20,7 +20,7 @@ from ..templating import render
 
 router = APIRouter(prefix="/admin", dependencies=[Depends(verify_csrf)])
 
-PROBLEM_FIELDS = ("title", "source", "author", "description", "input_spec", "output_spec", "hint", "note")
+PROBLEM_FIELDS = ("title", "source", "source_code", "author", "description", "input_spec", "output_spec", "hint", "note")
 
 
 def _normalize_authors(raw: str) -> str:
@@ -153,6 +153,9 @@ async def _problem_form_values(form, existing: Problem | None = None) -> tuple[d
     values = {k: (form.get(k) or "").replace("\r\n", "\n") for k in PROBLEM_FIELDS}
     values["title"] = values["title"].strip()
     values["source"] = values["source"].strip()
+    values["source_code"] = values["source_code"].strip()
+    sg_raw = str(form.get("source_group_id") or "").strip()
+    values["source_group_id"] = int(sg_raw) if sg_raw.isdigit() else None
     values["author"] = _normalize_authors(values["author"])
     values["is_public"] = 1 if form.get("is_public") else 0
     values["is_preparing"] = 1 if form.get("is_preparing") else 0
@@ -487,7 +490,7 @@ async def import_problem_package(request: Request, conn: Session = Depends(get_d
 def new_problem_form(request: Request, conn: Session = Depends(get_db)):
     require_admin(request, conn)
     p = {
-        "id": "", "title": "", "source": "", "author": "", "description": "", "input_spec": "", "output_spec": "",
+        "id": "", "title": "", "source": "", "source_code": "", "source_group_id": None, "author": "", "description": "", "input_spec": "", "output_spec": "",
         "hint": "", "note": "", "time_limit_ms": 1000, "memory_limit_mb": 256, "is_public": 1, "is_preparing": 0,
         "category": "OFFICIAL", "is_special_judge": 0, "is_interactive": 0, "pass_limit": 1, "no_extra_time": 0,
         "validator_lang": "python3", "validator_code": "", "validator_filename": "",
@@ -502,6 +505,7 @@ def new_problem_form(request: Request, conn: Session = Depends(get_db)):
         allowed_lang_ids=[],
         next_id=next_problem_id(conn),
         usernames=_all_usernames(conn),
+        source_groups=src_svc.list_flat_groups(conn),
     )
 
 
@@ -524,6 +528,8 @@ async def create_problem(request: Request, conn: Session = Depends(get_db)):
                     id=pid,
                     title=values["title"],
                     source=values["source"],
+                    source_code=values["source_code"],
+                    source_group_id=values["source_group_id"],
                     author=values["author"],
                     description=values["description"],
                     input_spec=values["input_spec"],
@@ -561,6 +567,7 @@ async def create_problem(request: Request, conn: Session = Depends(get_db)):
             allowed_lang_ids=config.parse_allowed_languages(values["allowed_languages"]) or [],
             next_id=next_problem_id(conn),
             usernames=_all_usernames(conn),
+            source_groups=src_svc.list_flat_groups(conn),
         )
     flash(request, f"{pid}번 문제가 등록되었습니다. 테스트케이스를 추가해 주세요.", "success")
     return RedirectResponse(f"/admin/problems/{pid}/testcases", status_code=303)
@@ -578,6 +585,7 @@ def edit_problem_form(request: Request, problem_id: int, conn: Session = Depends
         is_new=False,
         allowed_lang_ids=config.parse_allowed_languages(p.allowed_languages) or [],
         usernames=_all_usernames(conn),
+        source_groups=src_svc.list_flat_groups(conn),
     )
 
 
@@ -598,6 +606,7 @@ async def edit_problem(request: Request, problem_id: int, conn: Session = Depend
             is_new=False,
             allowed_lang_ids=config.parse_allowed_languages(values["allowed_languages"]) or [],
             usernames=_all_usernames(conn),
+            source_groups=src_svc.list_flat_groups(conn),
         )
     old_pdf = existing.statement_pdf or ""
     if values["_pdf_upload_bytes"] is not None:
@@ -617,6 +626,8 @@ async def edit_problem(request: Request, problem_id: int, conn: Session = Depend
     with transaction(conn):
         existing.title = values["title"]
         existing.source = values["source"]
+        existing.source_code = values["source_code"]
+        existing.source_group_id = values["source_group_id"]
         existing.author = values["author"]
         existing.description = values["description"]
         existing.input_spec = values["input_spec"]

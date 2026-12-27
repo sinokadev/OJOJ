@@ -1,0 +1,224 @@
+{% extends "base.html" %}
+{% from "_macros.html" import problem_link with context %}
+{% block title %}{% if group %}{{ group.name }} - 출처{% else %}출처{% endif %} - {{ site_name }}{% endblock %}
+{% block content %}
+<nav class="source-breadcrumb" aria-label="출처 경로">
+  <a href="/sources">출처</a>
+  {% for b in breadcrumb %}
+    <span class="sep">&gt;</span>
+    {% if loop.last %}
+      <span class="current">{{ b.name }}</span>
+    {% else %}
+      <a href="/sources/{{ b.id }}">{{ b.name }}</a>
+    {% endif %}
+  {% endfor %}
+</nav>
+
+<div class="page-head">
+  <h1>
+    {% if group %}{{ group.name }}{% else %}출처{% endif %}
+    <span class="muted small" style="font-weight:400; margin-left:6px">
+      {% if group %}총 {{ total_problem_count }}문제{% else %}분류된 문제 {{ total_problem_count }}개{% endif %}
+    </span>
+  </h1>
+  {% if user and user.is_admin %}
+  <div class="actions">
+    {% if group %}
+      {% if edit_mode %}
+        <a class="btn" href="/sources/{{ group.id }}">보기</a>
+      {% else %}
+        <a class="btn" href="/sources/{{ group.id }}?edit=1">노트/그룹 수정</a>
+      {% endif %}
+    {% else %}
+      <a class="btn" href="/admin/sources/migrate">
+        문자열 출처 자동 마이그레이션{% if ungrouped_with_source %} ({{ ungrouped_with_source }}){% endif %}
+      </a>
+    {% endif %}
+  </div>
+  {% endif %}
+</div>
+
+{% if group and edit_mode and user and user.is_admin %}
+<section class="card source-edit-card">
+  <h2 style="margin-top:0">그룹 및 노트 수정</h2>
+  <form method="post" action="/sources/{{ group.id }}/edit" class="problem-form" style="max-width:none">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <div class="row">
+      <label style="flex:2; min-width:200px">이름
+        <input type="text" name="name" value="{{ group.name }}" required>
+      </label>
+      <label style="flex:2; min-width:200px">상위 그룹
+        <select name="parent_id">
+          <option value="">(최상위)</option>
+          {% for fg in flat_groups %}
+            <option value="{{ fg.id }}" {% if group.parent_id == fg.id %}selected{% endif %}>{{ fg.path_label }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      <label style="width:110px">정렬 순서
+        <input type="number" name="sort_order" value="{{ group.sort_order }}">
+      </label>
+    </div>
+    <label>노트 (Markdown / KaTeX 수식 지원)
+      <textarea name="note" rows="10" placeholder="이 출처 그룹에 대한 설명, 대회 정보, 링크 등을 마크다운으로 작성하세요.">{{ group.note }}</textarea>
+    </label>
+    <div class="actions" style="justify-content:space-between; margin-top:8px">
+      <div class="actions">
+        <button class="btn btn-primary">저장</button>
+        <a class="btn" href="/sources/{{ group.id }}">취소</a>
+      </div>
+    </div>
+  </form>
+  <form method="post" action="/sources/{{ group.id }}/delete" style="margin-top:16px; border-top:1px solid var(--border-subtle); padding-top:12px"
+        onsubmit="return confirm('이 출처 그룹과 모든 하위 그룹을 삭제할까요? 연결된 문제는 삭제되지 않고 미분류로 이동합니다.');">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <button class="btn btn-danger small">그룹 삭제</button>
+  </form>
+</section>
+{% endif %}
+
+{% if group and not edit_mode %}
+  {% if note_html %}
+  <section class="source-note-card">
+    <div class="source-note-head">
+      <strong>노트</strong>
+      {% if user and user.is_admin %}
+        <a class="small" href="/sources/{{ group.id }}?edit=1">수정</a>
+      {% endif %}
+    </div>
+    <div class="md markdown-body math">{{ note_html | safe }}</div>
+  </section>
+  {% elif user and user.is_admin %}
+  <details class="source-admin-panel" style="margin-bottom:16px">
+    <summary>이 페이지에 마크다운 노트 작성하기</summary>
+    <form method="post" action="/sources/{{ group.id }}/note" class="problem-form" style="max-width:none; margin-top:10px">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <textarea name="note" rows="6" placeholder="Markdown / KaTeX 수식으로 노트를 작성하세요."></textarea>
+      <div class="actions" style="margin-top:8px">
+        <button class="btn btn-primary small">노트 저장</button>
+      </div>
+    </form>
+  </details>
+  {% endif %}
+{% endif %}
+
+{% if subgroups or (user and user.is_admin) %}
+<section class="source-section">
+  <div class="source-section-head">
+    <h2>{% if group %}세부 그룹{% else %}출처 그룹{% endif %}</h2>
+    <span class="muted small">{{ subgroups | length }}개</span>
+  </div>
+
+  {% if subgroups %}
+  <div class="source-grid">
+    {% for sg in subgroups %}
+    <a class="source-card" href="/sources/{{ sg.id }}">
+      <div class="source-card-title">
+        {{ sg.name }}
+        {% if sg.has_note %}<span class="tag" title="노트 있음">노트</span>{% endif %}
+      </div>
+      <div class="source-card-meta muted small">
+        {% if sg.child_count %}세부 {{ sg.child_count }}개 · {% endif %}문제 {{ sg.problem_count }}개
+      </div>
+    </a>
+    {% endfor %}
+  </div>
+  {% elif not group %}
+  <p class="muted">아직 생성된 출처 그룹이 없습니다.</p>
+  {% endif %}
+
+  {% if user and user.is_admin %}
+  <details class="source-admin-panel" style="margin-top:12px">
+    <summary>+ {% if group %}세부 그룹{% else %}최상위 출처 그룹{% endif %} 추가</summary>
+    <form method="post" action="/sources/new" class="source-inline-form">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <input type="hidden" name="parent_id" value="{{ group.id if group else '' }}">
+      <input type="text" name="name" placeholder="예: {% if group %}2025{% else %}ICPC{% endif %}" required style="flex:2; min-width:160px">
+      <input type="number" name="sort_order" value="0" placeholder="순서" title="정렬 순서 (낮을수록 먼저)" style="width:90px">
+      <button class="btn btn-primary small">추가</button>
+    </form>
+  </details>
+  {% endif %}
+</section>
+{% endif %}
+
+<section class="source-section">
+  <div class="source-section-head">
+    <h2>{% if group %}문제 목록{% else %}미분류 문제{% endif %}</h2>
+    <span class="muted small">{{ problems | length }}문제</span>
+  </div>
+
+  {% if user and user.is_admin and group %}
+  <details class="source-admin-panel" style="margin-bottom:12px">
+    <summary>+ 이 그룹에 기존 문제 연결</summary>
+    <form method="post" action="/sources/{{ group.id }}/problems" class="source-inline-form">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <input type="number" name="problem_id" placeholder="문제 번호 (예: 1000)" min="1" required style="width:180px">
+      <input type="text" name="source_code" placeholder="출처 번호 (예: A, 선택)" style="width:150px">
+      <button class="btn btn-primary small">연결</button>
+    </form>
+  </details>
+  {% endif %}
+
+  {% if problems %}
+  <table class="table">
+    <thead>
+      <tr>
+        <th class="num">문제</th>
+        <th class="num">출처 번호</th>
+        <th>제목</th>
+        <th>출처 표기</th>
+        <th class="num">맞힌 사람</th>
+        <th class="num">제출</th>
+        <th class="num">정답 비율</th>
+        {% if user and user.is_admin and group %}<th class="num"></th>{% endif %}
+      </tr>
+    </thead>
+    <tbody>
+    {% for p in problems %}
+      <tr class="{% if p.my %}my-{{ p.my }}{% endif %}">
+        <td class="num">{{ problem_link(p.id) }}</td>
+        <td class="num">
+          {% if user and user.is_admin and group %}
+            <form method="post" action="/sources/{{ group.id }}/problems/{{ p.id }}/code" class="inline source-code-form">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+              <input type="text" name="source_code" value="{{ p.source_code or '' }}" placeholder="-" aria-label="{{ p.id }}번 출처 번호" style="width:56px; height:26px; padding:2px 6px; text-align:center">
+              <button class="btn small" title="출처 번호 저장">저장</button>
+            </form>
+          {% elif p.source_code %}
+            <strong>{{ p.source_code }}</strong>
+          {% else %}
+            <span class="muted">-</span>
+          {% endif %}
+        </td>
+        <td>
+          {{ problem_link(p.id, p.title) }}
+          {% if p.category == 'UNOFFICIAL' %}<span class="tag tag-unofficial">번외</span>{% endif %}
+          {% if p.is_special_judge %}<span class="tag tag-spj">스페셜 저지</span>{% endif %}
+          {% if p.is_preparing %}<span class="tag tag-preparing">채점 준비중</span>{% endif %}
+          {% if not p.is_public %}<span class="tag">비공개</span>{% endif %}
+          {% if p.my == 'solved' %}<span class="tag tag-ac">해결</span>{% elif p.my == 'tried' %}<span class="tag tag-wa">실패</span>{% endif %}
+        </td>
+        <td class="muted">{{ p.source }}</td>
+        <td class="num"><a href="/submissions?problem_id={{ p.id }}&result=AC">{{ p.solved_users }}</a></td>
+        <td class="num"><a href="/submissions?problem_id={{ p.id }}">{{ p.submit_count }}</a></td>
+        <td class="num">{{ p.ratio }}</td>
+        {% if user and user.is_admin and group %}
+        <td class="num">
+          <form method="post" action="/sources/{{ group.id }}/problems/{{ p.id }}/remove" class="inline">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <button class="btn small" title="그룹에서 해제">해제</button>
+          </form>
+        </td>
+        {% endif %}
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% elif group %}
+  <p class="muted">이 그룹에 직접 연결된 문제가 없습니다.</p>
+  {% else %}
+  <p class="muted">미분류 문제가 없습니다.</p>
+  {% endif %}
+</section>
+{% endblock %}

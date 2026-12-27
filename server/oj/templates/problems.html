@@ -37,7 +37,13 @@
         {% if not p.is_public %}<span class="tag">비공개</span>{% endif %}
         {% if p.my == 'solved' %}<span class="tag tag-ac">해결</span>{% elif p.my == 'tried' %}<span class="tag tag-wa">실패</span>{% endif %}
       </td>
-      <td class="muted">{{ p.source }}</td>
+      <td class="muted">
+        {% if p.source_group_id and p.source_group_label %}
+          <a class="source-path-link" href="/sources/{{ p.source_group_id }}">{{ p.source_group_label }}</a>
+        {% else %}
+          {{ p.source }}
+        {% endif %}
+      </td>
       <td class="num"><a href="/submissions?problem_id={{ p.id }}&result=AC">{{ p.solved_users }}</a></td>
       <td class="num"><a href="/submissions?problem_id={{ p.id }}">{{ p.submit_count }}</a></td>
       <td class="num">{{ p.ratio }}</td>

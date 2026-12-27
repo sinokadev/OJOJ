@@ -23,6 +23,17 @@
   {% endif %}
   <label>제목 <input type="text" name="title" value="{{ p.title }}" required></label>
   <label>출처 <input type="text" name="source" value="{{ p.source }}"></label>
+  <label>출처 내 문제 번호 <span class="muted small">(선택 · 문자열, 예: A, B1, P2 · 출처 탭에서만 표시)</span>
+    <input type="text" name="source_code" value="{{ p.source_code or '' }}" placeholder="예: A">
+  </label>
+  <label>출처 그룹 <span class="muted small">(선택 · <a href="/sources" target="_blank" rel="noopener">출처 관리</a>)</span>
+    <select name="source_group_id">
+      <option value="">(미분류)</option>
+      {% for sg in source_groups or [] %}
+        <option value="{{ sg.id }}" {% if p.source_group_id == sg.id %}selected{% endif %}>{{ sg.path_label }}</option>
+      {% endfor %}
+    </select>
+  </label>
   <label>출제자 <span class="muted small">(선택 · 닉네임 입력, 여러 명은 쉼표로 구분)</span>
     <input type="text" name="author" value="{{ p.author or '' }}" list="author-usernames" placeholder="예: admin">
   </label>
