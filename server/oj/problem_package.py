@@ -18,7 +18,7 @@ from pathlib import Path
 
 from sqlalchemy.orm import Session
 
-from . import assets, config, executables, testcases
+from . import assets, config, executables, sources as src_svc, testcases
 from .db import next_problem_id, now, transaction
 from .models import Problem
 
@@ -69,6 +69,7 @@ _CONTEST_META_YAML_NAMES = ("contest.yaml", "contest.yml")
 _CONTEST_META_INI_NAMES = ("contest.ini", "domjudge-contest.ini")
 _PROBLEMS_YAML_NAMES = ("problems.yaml", "problems.yml")
 _PROBLEM_MARKER_FILES = ("problem.yaml", "domjudge-problem.ini")
+_OJOJ_META_FILES = ("ojoj.yaml", "ojoj.yml")
 
 _GENERIC_WRAPPER_NAMES = {
     "contest",
@@ -205,6 +206,16 @@ class ParsedPackage:
     rgb: str = ""
     license: str = ""
     source_url: str = ""
+    # OJOJ-specific optional extensions (from ojoj.yaml/ojoj.yml or problem.yaml `ojoj:` section)
+    source_group_path: list[str] = field(default_factory=list)
+    source_code: str = ""
+    author: str = ""
+    note: str = ""
+    category: str = ""
+    is_public: bool | None = None
+    is_preparing: bool | None = None
+    allowed_languages: str | None = None
+    prefer_pdf_override: bool | None = None
 
 
 @dataclass
@@ -528,6 +539,74 @@ def parse_contest_yaml(text: str) -> dict:
     if not isinstance(parsed, dict):
         raise PackageImportError("메타데이터 파싱", "contest.yaml 최상위 구조는 키-값 매핑이어야 합니다.")
     return parsed
+
+
+def _parse_ojoj_bool(val) -> bool | None:
+    if val is None or val == "":
+        return None
+    if isinstance(val, bool):
+        return val
+    if isinstance(val, int) and val in (0, 1):
+        return bool(val)
+    s = str(val).strip().lower()
+    if s in ("true", "yes", "on", "1"):
+        return True
+    if s in ("false", "no", "off", "0"):
+        return False
+    return None
+
+
+def _parse_ojoj_meta(raw_files: dict[str, bytes], yaml_meta: dict) -> dict:
+    """Merge optional OJOJ-specific metadata from problem.yaml `ojoj:` and `ojoj.yaml`/`ojoj.yml`."""
+    merged: dict = {}
+    inline = yaml_meta.get("ojoj")
+    if isinstance(inline, dict):
+        merged.update(inline)
+    for fname in _OJOJ_META_FILES:
+        if fname in raw_files:
+            parsed = _parse_yaml_document(raw_files[fname].decode("utf-8", "replace"), doc_name=fname)
+            if isinstance(parsed, dict):
+                merged.update(parsed)
+    return merged
+
+
+def _extract_ojoj_source_group(val) -> list[str]:
+    if isinstance(val, list):
+        return [str(x).strip() for x in val if str(x).strip()]
+    if isinstance(val, str):
+        return src_svc.parse_source_path(val)
+    return []
+
+
+def _extract_ojoj_author(val) -> str:
+    if isinstance(val, list):
+        items = [str(x).strip() for x in val if str(x).strip()]
+        return ", ".join(items)
+    if isinstance(val, str):
+        return ", ".join(part.strip() for part in val.split(",") if part.strip())
+    return ""
+
+
+def _extract_ojoj_category(val) -> str:
+    s = str(val or "").strip().upper()
+    if s in ("OFFICIAL", "공식"):
+        return "OFFICIAL"
+    if s in ("UNOFFICIAL", "번외"):
+        return "UNOFFICIAL"
+    return ""
+
+
+def _extract_ojoj_allowed_languages(val) -> str | None:
+    if val is None:
+        return None
+    if isinstance(val, str):
+        raw_list = [p.strip() for p in val.split(",") if p.strip()]
+    elif isinstance(val, list):
+        raw_list = [str(p).strip() for p in val if str(p).strip()]
+    else:
+        return None
+    valid = [lang for lang in raw_list if lang in config.LANGUAGES]
+    return config.serialize_allowed_languages(valid) if valid else None
 
 
 def parse_domjudge_ini(text: str) -> dict[str, str]:
@@ -2576,6 +2655,7 @@ def _parse_package_files(
 
     yaml_meta = parse_problem_yaml(raw_files["problem.yaml"].decode("utf-8", "replace")) if has_yaml else {}
     ini_meta = parse_domjudge_ini(raw_files["domjudge-problem.ini"].decode("utf-8", "replace")) if has_ini else {}
+    ojoj_meta = _parse_ojoj_meta(raw_files, yaml_meta)
 
     # 2. Problem statement (supports statement/, problem_statement/, statements/, and root problem.*)
     warnings: list[str] = []
@@ -2650,13 +2730,28 @@ def _parse_package_files(
         )
 
     # Resolve source, license, source_url
+    effective_source_override = source_override or str(ojoj_meta.get("source") or "").strip()
     source, license_display, source_url = _resolve_source(
-        source_override=source_override,
+        source_override=effective_source_override,
         yaml_meta=yaml_meta,
         contest_source=contest_source,
         inferred_source=inferred_source,
         label=label,
     )
+
+    ojoj_source_group_raw = ojoj_meta.get("source_group") or ojoj_meta.get("source_path")
+    ojoj_source_group_path = _extract_ojoj_source_group(ojoj_source_group_raw)
+    if not ojoj_source_group_path and source:
+        ojoj_source_group_path = src_svc.parse_source_path(source)
+    ojoj_source_code = str(ojoj_meta.get("source_code") or "").strip() or label or src_svc.extract_source_code(source)
+    ojoj_author = _extract_ojoj_author(ojoj_meta.get("author"))
+    ojoj_note = str(ojoj_meta.get("note") or "").replace("\r\n", "\n")
+    ojoj_category = _extract_ojoj_category(ojoj_meta.get("category"))
+    ojoj_is_public = _parse_ojoj_bool(ojoj_meta.get("is_public"))
+    ojoj_is_preparing = _parse_ojoj_bool(ojoj_meta.get("is_preparing"))
+    ojoj_no_extra_time = _parse_ojoj_bool(ojoj_meta.get("no_extra_time"))
+    ojoj_prefer_pdf = _parse_ojoj_bool(ojoj_meta.get("prefer_pdf"))
+    ojoj_allowed_languages = _extract_ojoj_allowed_languages(ojoj_meta.get("allowed_languages"))
 
     # Resolve time & memory limits (with problems.yaml fallback)
     limits = yaml_meta.get("limits") if isinstance(yaml_meta.get("limits"), dict) else {}
@@ -2834,6 +2929,7 @@ def _parse_package_files(
         is_special_judge=is_spj,
         is_interactive=is_interactive,
         pass_limit=pass_limit,
+        no_extra_time=bool(ojoj_no_extra_time) if ojoj_no_extra_time is not None else False,
         validator_lang=val_lang,
         validator_code=val_code,
         validator_filename=val_filename,
@@ -2848,6 +2944,15 @@ def _parse_package_files(
         rgb=rgb,
         license=license_display,
         source_url=source_url,
+        source_group_path=ojoj_source_group_path,
+        source_code=ojoj_source_code,
+        author=ojoj_author,
+        note=ojoj_note,
+        category=ojoj_category,
+        is_public=ojoj_is_public,
+        is_preparing=ojoj_is_preparing,
+        allowed_languages=ojoj_allowed_languages,
+        prefer_pdf_override=ojoj_prefer_pdf,
     )
 
 
@@ -3197,25 +3302,41 @@ def _import_parsed_package(
             output_spec = _bind_asset_urls(pkg.output_spec)
             hint = _bind_asset_urls(pkg.hint)
             saved_pdf = saved_name_map.get(pkg.statement_pdf, "") if pkg.statement_pdf else ""
-            use_pdf = 1 if (saved_pdf and (prefer_pdf or pkg.prefer_pdf)) else 0
+            if pkg.prefer_pdf_override is not None:
+                use_pdf = 1 if (saved_pdf and pkg.prefer_pdf_override) else 0
+            else:
+                use_pdf = 1 if (saved_pdf and (prefer_pdf or pkg.prefer_pdf)) else 0
+
+            effective_category = pkg.category if pkg.category in config.PROBLEM_CATEGORIES else category
+            effective_public = pkg.is_public if pkg.is_public is not None else is_public
+            effective_preparing = pkg.is_preparing if pkg.is_preparing is not None else is_preparing
+            effective_author = (author or "").strip() or (pkg.author or "").strip()
+            effective_note = (note or "").replace("\r\n", "\n") or (pkg.note or "").replace("\r\n", "\n")
 
             ts = now()
+            source_group_id: int | None = None
+            if pkg.source_group_path:
+                sg = src_svc.get_or_create_path(conn, pkg.source_group_path, ts=ts)
+                source_group_id = sg.id
+
             conn.add(
                 Problem(
                     id=pid,
                     title=pkg.title,
                     source=pkg.source,
-                    author=(author or "").strip(),
+                    source_code=(pkg.source_code or "").strip(),
+                    source_group_id=source_group_id,
+                    author=effective_author,
                     description=description,
                     input_spec=input_spec,
                     output_spec=output_spec,
                     hint=hint,
-                    note=(note or "").replace("\r\n", "\n"),
+                    note=effective_note,
                     time_limit_ms=pkg.time_limit_ms,
                     memory_limit_mb=pkg.memory_limit_mb,
-                    is_public=1 if is_public else 0,
-                    is_preparing=1 if is_preparing else 0,
-                    category=category,
+                    is_public=1 if effective_public else 0,
+                    is_preparing=1 if effective_preparing else 0,
+                    category=effective_category,
                     is_special_judge=1 if pkg.is_special_judge else 0,
                     is_interactive=1 if pkg.is_interactive else 0,
                     pass_limit=pkg.pass_limit,
@@ -3226,6 +3347,7 @@ def _import_parsed_package(
                     validator_files_json=pkg.validator_files_json,
                     statement_pdf=saved_pdf,
                     prefer_pdf=use_pdf,
+                    allowed_languages=pkg.allowed_languages,
                     created_at=ts,
                     updated_at=ts,
                 )

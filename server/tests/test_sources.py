@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import io
 import re
 import tempfile
 import unittest
+import zipfile
 from pathlib import Path
 
-from oj import config, db, security, sources as src_svc
+from oj import config, db, problem_package, security, sources as src_svc
 from oj.main import create_app
 from oj.models import Problem, SourceGroup, User
 from tests.test_board import _SimpleAsgiClient
@@ -260,6 +262,52 @@ class SourceGroupWebTests(unittest.TestCase):
             p = session.get(Problem, 3001)
             assert p is not None
             self.assertIsNone(p.source_group_id)
+        finally:
+            session.close()
+
+    def test_ojoj_yaml_extension_in_package_import(self) -> None:
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as zf:
+            zf.writestr(
+                "problem.yaml",
+                "name: Extended Package Problem\n"
+                "limits:\n"
+                "  memory: 512\n",
+            )
+            zf.writestr(
+                "ojoj.yaml",
+                'source: "NCPC 2025 (B)"\n'
+                'source_group: "ICPC > NCPC > 2025"\n'
+                'source_code: "B1"\n'
+                "author: [admin, alice]\n"
+                "category: UNOFFICIAL\n"
+                "is_public: false\n"
+                "is_preparing: true\n"
+                "no_extra_time: true\n"
+                "allowed_languages: [cpp17, python3]\n"
+                'note: "패키지 노트"\n',
+            )
+            zf.writestr("data/sample/1.in", "1 2\n")
+            zf.writestr("data/sample/1.ans", "3\n")
+
+        session = db.open_session()
+        try:
+            res = problem_package.import_package(session, buf.getvalue())
+            p = session.get(Problem, res["problem_id"])
+            assert p is not None
+            self.assertEqual(p.title, "Extended Package Problem")
+            self.assertEqual(p.source, "NCPC 2025 (B)")
+            self.assertEqual(p.source_code, "B1")
+            self.assertEqual(p.author, "admin, alice")
+            self.assertEqual(p.category, "UNOFFICIAL")
+            self.assertEqual(p.is_public, 0)
+            self.assertEqual(p.is_preparing, 1)
+            self.assertEqual(p.no_extra_time, 1)
+            self.assertEqual(config.parse_allowed_languages(p.allowed_languages), ["cpp17", "python3"])
+            self.assertEqual(p.note, "패키지 노트")
+            assert p.source_group_id is not None
+            gmap = src_svc.load_groups_map(session)
+            self.assertEqual(src_svc.get_path_label(gmap, p.source_group_id), "ICPC > NCPC > 2025")
         finally:
             session.close()
 

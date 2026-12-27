@@ -148,6 +148,7 @@
   <pre class="output small" style="margin-bottom:8px"># 1) 단일 문제 패키지
 problem.zip
 ├── problem.yaml              # 제목(name), 출처(source), license, limits, validation
+├── ojoj.yaml                 # (선택) OJOJ 전용 확장 설정 (아래 예시 참고)
 ├── domjudge-problem.ini      # (선택) timelimit, name, special_compare
 ├── problem_statement/        # (선택) problem.ko.md / problem.md / problem.en.tex (또는 statement/)
 ├── data/
@@ -163,7 +164,22 @@ nwerc2025.zip
 │   ├── problem.yaml
 │   └── data/...
 └── bisectingbargain/
-    └── ...</pre>
+    └── ...
+
+# 3) OJOJ 전용 확장 설정: ojoj.yaml (또는 problem.yaml 안의 `ojoj:` 섹션)
+# 기존 ICPC / DOMjudge 도구와 완전히 호환됩니다.
+source: "NCPC 2025 (A)"
+source_group: "ICPC > NCPC > 2025"   # 또는 ["ICPC", "NCPC", "2025"]
+source_code: "A"                     # 출처 탭에만 표시되는 문자열 문제 번호
+author: "admin, alice"               # 또는 ["admin", "alice"]
+category: UNOFFICIAL                 # OFFICIAL | UNOFFICIAL
+is_public: true
+is_preparing: false
+no_extra_time: true
+allowed_languages: [cpp17, python3]  # 생략 또는 빈 리스트 시 전체 허용
+prefer_pdf: false
+note: |
+  문제 하단에 표시되는 Markdown 노트</pre>
   <p class="muted small" style="margin:0">
     등록 즉시 테스트케이스와 스페셜 저지(<code>output_validators/</code>)가 DB 및 DOMjudge judgehost API(<code>compare_p&lt;번호&gt;</code>)에 반영됩니다.
     콘테스트 번들에서 일부 문제에 오류가 있어도 실패한 문제만 롤백되고 나머지 정상 문제는 계속 등록됩니다.
