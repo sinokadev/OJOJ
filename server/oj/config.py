@@ -68,6 +68,12 @@ time_extra = 0.0
 memory_factor = 1.0
 memory_extra = 0.0
 
+[languages.pypy3]
+time_factor = 1.0
+time_extra = 0.0
+memory_factor = 1.0
+memory_extra = 0.0
+
 [languages.text]
 time_factor = 1.0
 time_extra = 0.0
@@ -294,6 +300,17 @@ LANGUAGES: dict[str, dict] = {
     },
     "python3": {
         "name": "Python 3",
+        "extensions": ["py"],
+        "filename": "main.py",
+        "time_factor": 1.0,
+        "time_extra": 0.0,
+        "memory_factor": 1.0,
+        "memory_extra": 0.0,
+        "hljs": "python",
+        "template": "",
+    },
+    "pypy3": {
+        "name": "PyPy3",
         "extensions": ["py"],
         "filename": "main.py",
         "time_factor": 1.0,

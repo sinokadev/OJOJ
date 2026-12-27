@@ -32,6 +32,19 @@ chmod a+x "$DEST"
 exit 0
 """
 
+PYPY3_COMPILE = """#!/bin/sh
+DEST="$1" ; shift
+MEMLIMIT="$1" ; shift
+MAINSOURCE="$1"
+pypy3 -m py_compile "$MAINSOURCE" || exit 1
+cat > "$DEST" <<EOF
+#!/bin/sh
+exec pypy3 "\\$(dirname "\\$0")/$MAINSOURCE" "\\$@"
+EOF
+chmod a+x "$DEST"
+exit 0
+"""
+
 TEXT_COMPILE = """#!/bin/sh
 DEST="$1" ; shift
 MEMLIMIT="$1" ; shift
@@ -105,6 +118,7 @@ exec g++ -O2 -std=gnu++17 -Wall -pipe -o run validator.cpp
 SCRIPTS: dict[str, str] = {
     "cpp17": CPP17_COMPILE,
     "python3": PYTHON3_COMPILE,
+    "pypy3": PYPY3_COMPILE,
     "text": TEXT_COMPILE,
     "run": DEFAULT_RUN,
     "compare": DEFAULT_COMPARE,
