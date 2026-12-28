@@ -48,7 +48,7 @@
 </main>
 <footer class="container footer">
   <span>{% if site.footer %}{{ site.footer }}{% endif %}</span>
-  <span>Powered by <a href="https://github.com/sinokadev/OJOJ" target="_blank" rel="noopener noreferrer">OJOJ</a>{% if git_commit %} ({{ git_commit }}){% endif %}</span>
+  <span>Powered by <a href="https://github.com/sinokadev/OJOJ" target="_blank" rel="noopener noreferrer">OJOJ</a>{% if git_commit %} (<a href="https://github.com/sinokadev/OJOJ/commit/{{ git_commit_full }}" target="_blank" rel="noopener noreferrer">{{ git_commit }}</a>){% endif %}</span>
 </footer>
 </body>
 </html>

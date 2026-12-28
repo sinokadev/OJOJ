@@ -35,34 +35,34 @@ def _read_git_head(git_dir: Path) -> str:
     if not text:
         return ""
     if not text.startswith("ref:"):
-        return text[:7]
+        return text
     ref = text.split(":", 1)[1].strip()
     ref_path = git_dir / ref
     if ref_path.is_file():
-        return ref_path.read_text(encoding="utf-8", errors="ignore").strip()[:7]
+        return ref_path.read_text(encoding="utf-8", errors="ignore").strip()
     packed = git_dir / "packed-refs"
     if packed.is_file():
         for line in packed.read_text(encoding="utf-8", errors="ignore").splitlines():
             if line and not line.startswith(("#", "^")):
                 parts = line.split()
                 if len(parts) == 2 and parts[1] == ref:
-                    return parts[0][:7]
+                    return parts[0]
     return ""
 
 
 def _git_commit() -> str:
     env_commit = os.environ.get("OJ_GIT_COMMIT", "").strip()
     if env_commit:
-        return env_commit[:7]
+        return env_commit
     commit_file = Path(__file__).resolve().parents[1] / ".git_commit"
     if commit_file.is_file():
         text = commit_file.read_text(encoding="utf-8", errors="ignore").strip()
         if text:
-            return text[:7]
+            return text
     repo_root = Path(__file__).resolve().parents[2]
     try:
         out = subprocess.check_output(
-            ["git", "rev-parse", "--short", "HEAD"],
+            ["git", "rev-parse", "HEAD"],
             cwd=repo_root,
             stderr=subprocess.DEVNULL,
             text=True,
@@ -75,11 +75,14 @@ def _git_commit() -> str:
     return _read_git_head(repo_root / ".git")
 
 
+_GIT_COMMIT_FULL = _git_commit()
+
 templates = Jinja2Templates(directory=str(Path(__file__).parent / "templates"))
 templates.env.globals.update(
     site_name=config.SITE_NAME,
     static_version=_static_version(),
-    git_commit=_git_commit(),
+    git_commit=_GIT_COMMIT_FULL[:7],
+    git_commit_full=_GIT_COMMIT_FULL,
     LANGUAGES=config.LANGUAGES,
     RESULTS=config.RESULTS,
     PROBLEM_CATEGORIES=config.PROBLEM_CATEGORIES,
