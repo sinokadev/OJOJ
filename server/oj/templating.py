@@ -27,10 +27,38 @@ def _static_version() -> str:
     return str(max(mtimes)) if mtimes else "1"
 
 
+def _read_git_head(git_dir: Path) -> str:
+    head = git_dir / "HEAD"
+    if not head.is_file():
+        return ""
+    text = head.read_text(encoding="utf-8", errors="ignore").strip()
+    if not text:
+        return ""
+    if not text.startswith("ref:"):
+        return text[:7]
+    ref = text.split(":", 1)[1].strip()
+    ref_path = git_dir / ref
+    if ref_path.is_file():
+        return ref_path.read_text(encoding="utf-8", errors="ignore").strip()[:7]
+    packed = git_dir / "packed-refs"
+    if packed.is_file():
+        for line in packed.read_text(encoding="utf-8", errors="ignore").splitlines():
+            if line and not line.startswith(("#", "^")):
+                parts = line.split()
+                if len(parts) == 2 and parts[1] == ref:
+                    return parts[0][:7]
+    return ""
+
+
 def _git_commit() -> str:
     env_commit = os.environ.get("OJ_GIT_COMMIT", "").strip()
     if env_commit:
         return env_commit[:7]
+    commit_file = Path(__file__).resolve().parents[1] / ".git_commit"
+    if commit_file.is_file():
+        text = commit_file.read_text(encoding="utf-8", errors="ignore").strip()
+        if text:
+            return text[:7]
     repo_root = Path(__file__).resolve().parents[2]
     try:
         out = subprocess.check_output(
@@ -40,9 +68,11 @@ def _git_commit() -> str:
             text=True,
             timeout=2,
         ).strip()
-        return out
+        if out:
+            return out
     except (OSError, subprocess.SubprocessError):
-        return ""
+        pass
+    return _read_git_head(repo_root / ".git")
 
 
 templates = Jinja2Templates(directory=str(Path(__file__).parent / "templates"))
