@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_macros.html" import problem_link, result_badge with context %}
+{% from "_macros.html" import problem_link, result_badge, user_link with context %}
 {% block title %}제출 #{{ sub.id }} - {{ site_name }}{% endblock %}
 {% block content %}
 <div class="page-head">
@@ -18,7 +18,7 @@
   <tbody>
     <tr data-sid="{{ sub.id }}" {% if sub.result in ('PD', 'JG') %}data-pending data-reload{% endif %}>
       <td class="num">{{ sub.id }}</td>
-      <td><a href="/users/{{ sub.username }}">{{ sub.username }}</a></td>
+      <td>{{ user_link(sub.username) }}</td>
       <td>{{ problem_link(sub.problem_id, sub.problem_id ~ '번 ' ~ sub.title) }}</td>
       <td class="col-result">{{ result_badge(sub.result, progress) }}</td>
       <td class="num col-memory">{% if sub.memory_kb is not none %}{{ sub.memory_kb }} <span class="unit">KB</span>{% endif %}</td>

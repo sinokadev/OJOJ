@@ -262,6 +262,27 @@ def _m016_problem_source_code(session: Session) -> None:
     log.info("backfilled source_code for %d problems", filled)
 
 
+def _m017_user_restrictions(session: Session) -> None:
+    cols = _table_columns(session, "users")
+    if "submit_ban_until" not in cols:
+        session.execute(text("ALTER TABLE users ADD COLUMN submit_ban_until TEXT DEFAULT NULL"))
+    if "submit_banned" not in cols:
+        session.execute(text("ALTER TABLE users ADD COLUMN submit_banned INTEGER NOT NULL DEFAULT 0"))
+    if "login_banned" not in cols:
+        session.execute(text("ALTER TABLE users ADD COLUMN login_banned INTEGER NOT NULL DEFAULT 0"))
+
+
+def _m018_user_restrictions_sync(session: Session) -> None:
+    """Ensure final restriction columns exist even if an earlier draft of 017 was already applied."""
+    cols = _table_columns(session, "users")
+    if "submit_ban_until" not in cols:
+        session.execute(text("ALTER TABLE users ADD COLUMN submit_ban_until TEXT DEFAULT NULL"))
+    if "submit_banned" not in cols:
+        session.execute(text("ALTER TABLE users ADD COLUMN submit_banned INTEGER NOT NULL DEFAULT 0"))
+    if "login_banned" not in cols:
+        session.execute(text("ALTER TABLE users ADD COLUMN login_banned INTEGER NOT NULL DEFAULT 0"))
+
+
 MIGRATIONS: list[tuple[str, str, Callable[[Session], None]]] = [
     ("001", "user_profile_columns", _m001_user_profile_columns),
     ("002", "problem_category_and_special_judge", _m002_problem_category_and_special_judge),
@@ -279,6 +300,8 @@ MIGRATIONS: list[tuple[str, str, Callable[[Session], None]]] = [
     ("014", "source_groups", _m014_source_groups),
     ("015", "auto_migrate_problem_sources", _m015_auto_migrate_problem_sources),
     ("016", "problem_source_code", _m016_problem_source_code),
+    ("017", "user_restrictions", _m017_user_restrictions),
+    ("018", "user_restrictions_sync", _m018_user_restrictions_sync),
 ]
 
 

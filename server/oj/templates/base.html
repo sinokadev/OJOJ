@@ -1,3 +1,4 @@
+{% from "_macros.html" import user_link, user_name with context %}
 <!doctype html>
 <html lang="ko">
 <head>
@@ -28,7 +29,7 @@
     {% if user and user.is_admin %}<a href="/admin">관리</a>{% endif %}
     <span class="spacer"></span>
     {% if user %}
-      <a href="/users/{{ user.username }}"><b>{{ user.username }}</b></a>
+      {{ user_link(user.username, extra_class='nav-user') }}
       <form method="post" action="/logout" class="inline"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button class="link">로그아웃</button></form>
     {% else %}
       <a href="/login">로그인</a>

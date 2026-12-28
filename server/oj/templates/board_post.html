@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_macros.html" import problem_link with context %}
+{% from "_macros.html" import problem_link, user_link with context %}
 {% block title %}{{ post.title }} - {{ board_info.label }} - {{ site_name }}{% endblock %}
 {% block content %}
 <div class="page-head">
@@ -31,7 +31,7 @@
 </div>
 
 <div class="post-meta">
-  <span>작성자: <a href="/users/{{ post.username }}"><b>{{ post.username }}</b></a></span>
+  <span>작성자: <b>{{ user_link(post.username) }}</b></span>
   <span class="muted">·</span>
   <span class="muted">작성일: {{ post.created_at }}</span>
   {% if post.updated_at and post.updated_at != post.created_at %}

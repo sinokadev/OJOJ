@@ -1,0 +1,112 @@
+{% extends "base.html" %}
+{% from "_macros.html" import user_link with context %}
+{% block title %}제한 관리 - {{ site_name }}{% endblock %}
+{% block content %}
+<div class="page-head">
+  <h1>제한 관리</h1>
+  <div class="actions">
+    <a class="btn" href="/admin/users">사용자</a>
+    <a class="btn" href="/admin">관리 대시보드</a>
+  </div>
+</div>
+
+<p class="muted small">
+  관리자와 본인 계정은 제한할 수 없습니다. 관리자를 제한하려면 먼저 <a href="/admin/users">사용자 페이지</a>에서 관리자 권한을 해제하세요.
+</p>
+
+<form method="post" action="/admin/restrictions/bulk" id="bulk-restrict-form" class="card" style="display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin-bottom:14px;">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  <strong class="small" data-bulk-count>0명 선택됨</strong>
+  <select name="action" data-bulk-action style="height:32px; font-size:13px;">
+    <option value="temp_ban">임시 제출 제한 (N초)</option>
+    <option value="submit_ban">제출 무기한 제한</option>
+    <option value="login_ban">로그인 불가</option>
+    <option value="clear_all">모든 제한 해제</option>
+    <option value="clear_temp">임시 제출 제한 해제</option>
+    <option value="clear_submit_ban">무기한 제출 제한 해제</option>
+    <option value="clear_login_ban">로그인 제한 해제</option>
+  </select>
+  <span data-bulk-seconds-wrap style="display:inline-flex; gap:4px; align-items:center;">
+    <input type="number" name="seconds" min="1" max="31536000" value="60" style="width:88px; height:32px; font-size:13px;" aria-label="제한 시간(초)">
+    <span class="muted small">초</span>
+  </span>
+  <button class="btn btn-primary small" type="submit" data-loading-text="적용 중...">선택 적용</button>
+</form>
+
+<table class="table">
+  <thead>
+    <tr>
+      <th style="width:36px;"><input type="checkbox" data-bulk-check-all aria-label="전체 선택"></th>
+      <th class="num">ID</th>
+      <th>아이디</th>
+      <th>권한</th>
+      <th>현재 제한 상태</th>
+      <th>개별 조작</th>
+    </tr>
+  </thead>
+  <tbody>
+  {% for u in users %}
+    {% set selectable = u.id != user.id and (not u.is_admin or u.is_restricted) %}
+    <tr>
+      <td>
+        {% if selectable %}
+          <input type="checkbox" name="user_ids" value="{{ u.id }}" form="bulk-restrict-form" data-bulk-check aria-label="{{ u.username }} 선택">
+        {% endif %}
+      </td>
+      <td class="num">{{ u.id }}</td>
+      <td>{{ user_link(u.username) }}</td>
+      <td>{% if u.is_admin %}<span class="tag tag-ac">관리자</span>{% else %}사용자{% endif %}</td>
+      <td>
+        {% if u.login_banned %}<span class="tag tag-wa">로그인 불가</span>{% endif %}
+        {% if u.submit_banned %}<span class="tag tag-wa">제출 무기한 제한</span>{% endif %}
+        {% if u.submit_ban_remaining > 0 %}<span class="tag tag-wa" title="{{ u.submit_ban_until }} 해제">제출 제한 ({{ u.submit_ban_remaining }}초 남음)</span>{% endif %}
+        {% if not u.is_restricted %}<span class="muted small">없음</span>{% endif %}
+      </td>
+      <td>
+        <div style="display:flex; flex-wrap:wrap; gap:6px; align-items:center;">
+          {% if u.id == user.id %}
+            <span class="muted small">본인</span>
+          {% elif not u.is_admin %}
+            <form method="post" action="/admin/users/{{ u.id }}/submit-ban-duration" class="inline" style="display:inline-flex; gap:4px; align-items:center;">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+              <input type="number" name="seconds" min="1" max="31536000" value="60" style="width:72px; height:28px; padding:0 6px; font-size:12px;" aria-label="제출 제한 초">
+              <span class="muted small">초</span>
+              <button class="btn small">제출 제한</button>
+            </form>
+            <form method="post" action="/admin/users/{{ u.id }}/toggle-submit-ban" class="inline">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+              <button class="btn small {% if not u.submit_banned %}btn-danger{% endif %}">{% if u.submit_banned %}무기한 해제{% else %}무기한 제한{% endif %}</button>
+            </form>
+            <form method="post" action="/admin/users/{{ u.id }}/toggle-login-ban" class="inline">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+              <button class="btn small {% if not u.login_banned %}btn-danger{% endif %}">{% if u.login_banned %}로그인 제한 해제{% else %}로그인 불가{% endif %}</button>
+            </form>
+          {% else %}
+            <span class="muted small">관리자 권한 해제 후 제한 가능</span>
+          {% endif %}
+          {% if u.id != user.id and u.submit_ban_remaining > 0 %}
+            <form method="post" action="/admin/users/{{ u.id }}/submit-ban-duration" class="inline">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+              <input type="hidden" name="seconds" value="0">
+              <button class="btn small">임시 해제</button>
+            </form>
+          {% endif %}
+          {% if u.id != user.id and u.is_admin and u.submit_banned %}
+            <form method="post" action="/admin/users/{{ u.id }}/toggle-submit-ban" class="inline">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+              <button class="btn small">무기한 해제</button>
+            </form>
+          {% endif %}
+          {% if u.id != user.id and u.is_admin and u.login_banned %}
+            <form method="post" action="/admin/users/{{ u.id }}/toggle-login-ban" class="inline">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+              <button class="btn small">로그인 제한 해제</button>
+            </form>
+          {% endif %}
+        </div>
+      </td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% endblock %}

@@ -6,11 +6,11 @@ from pathlib import Path
 
 from fastapi import Request
 from fastapi.templating import Jinja2Templates
-from sqlalchemy import case, func, select
+from sqlalchemy import case, func, or_, select
 from sqlalchemy.orm import Session
 
 from . import config
-from .models import Submission
+from .models import Submission, User
 from .security import current_user, get_csrf_token, pop_flashes
 
 _STATIC_DIR = Path(__file__).parent / "static"
@@ -66,6 +66,23 @@ def get_user_problem_states(db: Session, user_id: int) -> dict[int, str]:
     return states
 
 
+def get_restricted_usernames(db: Session) -> set[str]:
+    """Return lowercased usernames of users who currently have any active restriction."""
+    from .db import now as db_now
+
+    now_str = db_now()
+    rows = db.scalars(
+        select(User.username).where(
+            or_(
+                User.login_banned == 1,
+                User.submit_banned == 1,
+                User.submit_ban_until > now_str,
+            )
+        )
+    )
+    return {name.lower() for name in rows if name}
+
+
 def render(request: Request, db: Session, name: str, status_code: int = 200, **ctx):
     site = config.get_site_config()
     ctx["site"] = site
@@ -74,5 +91,7 @@ def render(request: Request, db: Session, name: str, status_code: int = 200, **c
     user = ctx.setdefault("user", current_user(request, db))
     if "my_problems" not in ctx:
         ctx["my_problems"] = get_user_problem_states(db, user["id"]) if user else {}
+    if "restricted_users" not in ctx:
+        ctx["restricted_users"] = get_restricted_usernames(db)
     ctx["flashes"] = pop_flashes(request)
     return templates.TemplateResponse(request, name, ctx, status_code=status_code)

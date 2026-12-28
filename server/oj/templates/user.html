@@ -1,12 +1,17 @@
 {% extends "base.html" %}
-{% from "_macros.html" import problem_link with context %}
+{% from "_macros.html" import problem_link, user_name with context %}
 {% block title %}{{ profile.username }} - {{ site_name }}{% endblock %}
 {% block content %}
+{% if is_restricted %}
+<div class="flash flash-error" role="alert">
+  {{ restriction_message }}
+</div>
+{% endif %}
 <div class="profile-header">
   <img class="avatar" src="{{ avatar }}" alt="{{ profile.username }}" width="96" height="96">
   <div class="profile-meta">
     <div class="profile-title">
-      <h1>{{ profile.username }}</h1>
+      <h1>{{ user_name(profile.username) }}</h1>
       {% if profile.is_admin %}<span class="tag tag-ac">관리자</span>{% endif %}
       <span class="spacer"></span>
       <a class="btn small" href="/submissions?user={{ profile.username }}">제출 내역</a>

@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_macros.html" import pagination, problem_link with context %}
+{% from "_macros.html" import pagination, problem_link, user_link with context %}
 {% block title %}{{ board_info.label }} - {{ site_name }}{% endblock %}
 {% block content %}
 <div class="page-head">
@@ -59,7 +59,7 @@
       <td>
         <a class="board-title-link" href="/board/{{ post.id }}">{{ post.title }}</a>
       </td>
-      <td><a href="/users/{{ post.username }}">{{ post.username }}</a></td>
+      <td>{{ user_link(post.username) }}</td>
       <td class="num">
         <span class="board-like-count {% if post.like_count > 0 %}has-likes{% endif %}">♥ {{ post.like_count }}</span>
       </td>

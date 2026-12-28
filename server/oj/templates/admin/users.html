@@ -1,21 +1,37 @@
 {% extends "base.html" %}
+{% from "_macros.html" import user_link with context %}
 {% block title %}사용자 관리 - {{ site_name }}{% endblock %}
 {% block content %}
 <div class="page-head">
   <h1>사용자</h1>
-  <a class="btn" href="/admin">관리 대시보드</a>
+  <div class="actions">
+    <a class="btn" href="/admin/restrictions">제한 관리</a>
+    <a class="btn" href="/admin">관리 대시보드</a>
+  </div>
 </div>
 <table class="table">
-  <thead><tr><th class="num">ID</th><th>아이디</th><th>권한</th><th class="num">제출</th><th class="num">맞힌 문제</th><th>가입일</th><th></th></tr></thead>
+  <thead>
+    <tr>
+      <th class="num">ID</th>
+      <th>아이디</th>
+      <th>권한</th>
+      <th class="num">제출</th>
+      <th class="num">맞힌 문제</th>
+      <th>가입일</th>
+      <th>상태</th>
+      <th></th>
+    </tr>
+  </thead>
   <tbody>
   {% for u in users %}
     <tr>
       <td class="num">{{ u.id }}</td>
-      <td><a href="/users/{{ u.username }}">{{ u.username }}</a></td>
+      <td>{{ user_link(u.username) }}</td>
       <td>{% if u.is_admin %}<span class="tag tag-ac">관리자</span>{% else %}사용자{% endif %}</td>
       <td class="num">{{ u.submit_count }}</td>
       <td class="num">{{ u.solved }}</td>
       <td class="muted">{{ u.created_at }}</td>
+      <td>{% if u.is_restricted %}<span class="tag tag-wa">제한됨</span>{% else %}<span class="muted small">정상</span>{% endif %}</td>
       <td>{% if u.id != user.id %}
         <form method="post" action="/admin/users/{{ u.id }}/toggle-admin" class="inline">
           <input type="hidden" name="csrf_token" value="{{ csrf_token }}">

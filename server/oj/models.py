@@ -27,6 +27,9 @@ class User(Base):
     is_admin: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
     email: Mapped[str] = mapped_column(Text, nullable=False, default="", server_default="")
     bio: Mapped[str] = mapped_column(Text, nullable=False, default="", server_default="")
+    submit_ban_until: Mapped[str | None] = mapped_column(Text, nullable=True, default=None)
+    submit_banned: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    login_banned: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
     created_at: Mapped[str] = mapped_column(Text, nullable=False)
 
     submissions: Mapped[list[Submission]] = relationship(back_populates="user", cascade="all, delete-orphan")

@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_macros.html" import pagination, problem_link, result_badge with context %}
+{% from "_macros.html" import pagination, problem_link, result_badge, user_link with context %}
 {% block title %}채점 현황 - {{ site_name }}{% endblock %}
 {% block content %}
 <div class="page-head">
@@ -50,7 +50,7 @@
   {% for s in subs %}
     <tr data-sid="{{ s.id }}" {% if s.result in ('PD', 'JG') %}data-pending{% endif %}>
       <td class="num">{% if s.can_view %}<a href="/submissions/{{ s.id }}">{{ s.id }}</a>{% else %}{{ s.id }}{% endif %}</td>
-      <td><a href="/users/{{ s.username }}">{{ s.username }}</a></td>
+      <td>{{ user_link(s.username) }}</td>
       <td class="num">{{ problem_link(s.problem_id, title=s.title) }}</td>
       <td class="col-result">{% if s.can_view and s.result == 'CE' %}<a href="/submissions/{{ s.id }}">{{ result_badge(s.result, s.progress) }}</a>{% else %}{{ result_badge(s.result, s.progress) }}{% endif %}</td>
       <td class="num col-memory">{% if s.memory_kb is not none %}{{ s.memory_kb }} <span class="unit">KB</span>{% endif %}</td>

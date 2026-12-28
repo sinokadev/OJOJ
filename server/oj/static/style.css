@@ -359,6 +359,15 @@ input[type="submit"]:disabled {
   opacity: 0.7;
   pointer-events: none;
 }
+.user-restricted {
+  text-decoration: line-through;
+}
+a.user-restricted:hover {
+  text-decoration: line-through;
+}
+.nav-user {
+  font-weight: 600;
+}
 
 input[type="text"],
 input[type="password"],

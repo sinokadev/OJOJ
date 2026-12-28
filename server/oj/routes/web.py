@@ -405,6 +405,19 @@ def _get_active_submission(conn: Session, user_id: int) -> Submission | None:
     ).first()
 
 
+def _get_submit_ban_remaining(user: dict) -> int:
+    until_str = user.get("submit_ban_until")
+    if not until_str:
+        return 0
+    tz = config.get_tz()
+    try:
+        until_dt = datetime.strptime(until_str, "%Y-%m-%d %H:%M:%S").replace(tzinfo=tz)
+    except ValueError:
+        return 0
+    remaining = (until_dt - datetime.now(tz)).total_seconds()
+    return math.ceil(remaining) if remaining > 0 else 0
+
+
 @router.get("/problems/{problem_id}/submit")
 def submit_form(request: Request, problem_id: int, conn: Session = Depends(get_db)):
     user = require_user(request, conn)
@@ -416,6 +429,7 @@ def submit_form(request: Request, problem_id: int, conn: Session = Depends(get_d
     last_lang = request.session.get("last_language", "cpp17")
     language = last_lang if last_lang in allowed_languages else next(iter(allowed_languages))
     active_submission = _get_active_submission(conn, user["id"])
+    ban_remaining = _get_submit_ban_remaining(user)
     return render(
         request,
         conn,
@@ -426,6 +440,7 @@ def submit_form(request: Request, problem_id: int, conn: Session = Depends(get_d
         allowed_languages=allowed_languages,
         is_lang_restricted=is_lang_restricted,
         active_submission=active_submission,
+        ban_remaining=ban_remaining,
     )
 
 
@@ -469,6 +484,44 @@ def submit(
             allowed_languages=allowed_languages,
             is_lang_restricted=is_lang_restricted,
             active_submission=_get_active_submission(conn, user["id"]),
+            ban_remaining=_get_submit_ban_remaining(user),
+        )
+
+    if user.get("submit_banned"):
+        flash(request, "관리자에 의해 제출이 무기한 제한된 계정입니다.", "error")
+        return render(
+            request,
+            conn,
+            "submit.html",
+            status_code=403,
+            p=p,
+            language=language,
+            source=source,
+            allowed_languages=allowed_languages,
+            is_lang_restricted=is_lang_restricted,
+            active_submission=_get_active_submission(conn, user["id"]),
+            ban_remaining=_get_submit_ban_remaining(user),
+        )
+
+    ban_remaining = _get_submit_ban_remaining(user)
+    if ban_remaining > 0:
+        flash(
+            request,
+            f"관리자에 의해 제출이 제한된 상태입니다. {ban_remaining}초 후({user['submit_ban_until']}) 다시 제출할 수 있습니다.",
+            "error",
+        )
+        return render(
+            request,
+            conn,
+            "submit.html",
+            status_code=403,
+            p=p,
+            language=language,
+            source=source,
+            allowed_languages=allowed_languages,
+            is_lang_restricted=is_lang_restricted,
+            active_submission=_get_active_submission(conn, user["id"]),
+            ban_remaining=ban_remaining,
         )
 
     with _submit_lock:
@@ -490,6 +543,7 @@ def submit(
                 allowed_languages=allowed_languages,
                 is_lang_restricted=is_lang_restricted,
                 active_submission=active_sub,
+                ban_remaining=0,
             )
         with transaction(conn):
             conn.add(
@@ -930,6 +984,17 @@ def user_profile(request: Request, username: str, conn: Session = Depends(get_db
         if any(a.lower() == target_author for a in parse_author_names(r["author"]))
     ]
 
+    submit_ban_remaining = _get_submit_ban_remaining({"submit_ban_until": profile.submit_ban_until})
+    if profile.login_banned or profile.submit_banned:
+        is_restricted = True
+        restriction_message = "이 사용자는 무기한 제한되었습니다."
+    elif submit_ban_remaining > 0:
+        is_restricted = True
+        restriction_message = f"이 사용자는 {profile.submit_ban_until}까지 제한되었습니다."
+    else:
+        is_restricted = False
+        restriction_message = ""
+
     return render(
         request,
         conn,
@@ -943,6 +1008,8 @@ def user_profile(request: Request, username: str, conn: Session = Depends(get_db
         languages=languages,
         total_submits=total_submits,
         streak=streak,
+        is_restricted=is_restricted,
+        restriction_message=restriction_message,
     )
 
 
@@ -1005,6 +1072,9 @@ def login(
     if user_obj is None or not verify_password(password, user_obj.password_hash):
         flash(request, "아이디 또는 비밀번호가 올바르지 않습니다.", "error")
         return render(request, conn, "login.html", next=_safe_next(next), username=uname)
+    if user_obj.login_banned:
+        flash(request, "로그인이 제한된 계정입니다.", "error")
+        return render(request, conn, "login.html", status_code=403, next=_safe_next(next), username=uname)
     pw_hash = user_obj.password_hash
     if needs_rehash(pw_hash):
         pw_hash = hash_password(password)

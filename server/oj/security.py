@@ -133,7 +133,18 @@ def current_user(request: Request, db: Session) -> dict | None:
         request.session.pop("uid", None)
         request.session.pop("pw_sig", None)
         return None
-    return {"id": user.id, "username": user.username, "is_admin": user.is_admin}
+    if user.login_banned:
+        request.session.pop("uid", None)
+        request.session.pop("pw_sig", None)
+        return None
+    return {
+        "id": user.id,
+        "username": user.username,
+        "is_admin": user.is_admin,
+        "submit_ban_until": user.submit_ban_until,
+        "submit_banned": int(user.submit_banned or 0),
+        "login_banned": int(user.login_banned or 0),
+    }
 
 
 class LoginRequired(Exception):

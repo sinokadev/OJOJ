@@ -6,7 +6,15 @@
   <h1>제출 · {{ problem_link(p.id, p.id ~ '번 ' ~ p.title) }}</h1>
   <a class="btn" href="/problems/{{ p.id }}">문제 보기</a>
 </div>
-{% if active_submission %}
+{% if user and user.submit_banned %}
+<div class="flash flash-error">
+  관리자에 의해 제출이 무기한 제한된 계정입니다.
+</div>
+{% elif ban_remaining and ban_remaining > 0 %}
+<div class="flash flash-error">
+  관리자에 의해 제출이 제한된 계정입니다. <b>{{ ban_remaining }}초</b> 후({{ user.submit_ban_until }}) 다시 제출할 수 있습니다.
+</div>
+{% elif active_submission %}
 <div class="flash flash-info">
   현재 채점 중인 제출(<a href="/submissions/{{ active_submission.id }}">#{{ active_submission.id }}</a>, {{ active_submission.problem_id }}번 · {{ RESULTS[active_submission.result].label }})이 있습니다. 채점이 끝난 후 다시 제출할 수 있습니다.
 </div>
@@ -31,7 +39,13 @@
               placeholder="여기에 소스 코드를 붙여넣으세요." required>{{ source }}</textarea>
   </div>
   <div class="row">
-    <button class="btn btn-primary" type="submit" data-loading-text="제출 중..." {% if active_submission %}disabled{% endif %}>{% if active_submission %}채점 중인 제출이 있습니다{% else %}제출{% endif %}</button>
+    {% set submit_blocked = (user and user.submit_banned) or active_submission or (ban_remaining and ban_remaining > 0) %}
+    <button class="btn btn-primary" type="submit" data-loading-text="제출 중..." {% if submit_blocked %}disabled{% endif %}>
+      {%- if user and user.submit_banned -%}제출이 제한된 계정입니다
+      {%- elif ban_remaining and ban_remaining > 0 -%}제출 제한 중 ({{ ban_remaining }}초 남음)
+      {%- elif active_submission -%}채점 중인 제출이 있습니다
+      {%- else -%}제출{%- endif -%}
+    </button>
   </div>
 </form>
 {% endblock %}

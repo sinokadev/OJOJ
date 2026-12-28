@@ -421,4 +421,38 @@ document.addEventListener("DOMContentLoaded", () => {
 
     initPdfViewer();
   }
+
+  // 9. Bulk user restriction select-all, counter, and seconds input visibility
+  const bulkCheckAll = document.querySelector("[data-bulk-check-all]");
+  const bulkChecks = Array.from(document.querySelectorAll("[data-bulk-check]"));
+  const bulkCount = document.querySelector("[data-bulk-count]");
+  if (bulkChecks.length) {
+    const syncBulk = () => {
+      const checked = bulkChecks.filter((cb) => cb.checked).length;
+      if (bulkCount) bulkCount.textContent = `${checked}명 선택됨`;
+      if (bulkCheckAll) {
+        bulkCheckAll.checked = checked > 0 && checked === bulkChecks.length;
+        bulkCheckAll.indeterminate = checked > 0 && checked < bulkChecks.length;
+      }
+    };
+    if (bulkCheckAll) {
+      bulkCheckAll.addEventListener("change", () => {
+        bulkChecks.forEach((cb) => (cb.checked = bulkCheckAll.checked));
+        syncBulk();
+      });
+    }
+    bulkChecks.forEach((cb) => cb.addEventListener("change", syncBulk));
+    syncBulk();
+  }
+
+  const bulkActionSel = document.querySelector("[data-bulk-action]");
+  const bulkSecondsWrap = document.querySelector("[data-bulk-seconds-wrap]");
+  if (bulkActionSel && bulkSecondsWrap) {
+    const syncBulkAction = () => {
+      const needsSeconds = bulkActionSel.value === "temp_ban";
+      bulkSecondsWrap.classList.toggle("hidden", !needsSeconds);
+    };
+    bulkActionSel.addEventListener("change", syncBulkAction);
+    syncBulkAction();
+  }
 });

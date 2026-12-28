@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import io
+import math
 import re
 import zipfile
+from datetime import datetime, timedelta
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
@@ -926,9 +928,7 @@ def download_testcase(request: Request, testcase_id: int, kind: str, conn: Sessi
 # --------------------------------------------------------------------------- users / judgehosts
 
 
-@router.get("/users")
-def users(request: Request, conn: Session = Depends(get_db)):
-    require_admin(request, conn)
+def _load_users_with_restrictions(conn: Session) -> list[dict]:
     submit_cnt_sq = (
         select(func.count(Submission.id))
         .where(Submission.user_id == User.id)
@@ -941,17 +941,51 @@ def users(request: Request, conn: Session = Depends(get_db)):
         .correlate(User)
         .scalar_subquery()
     )
-    rows = conn.execute(
+    raw_rows = conn.execute(
         select(
             User.id,
             User.username,
             User.is_admin,
+            User.submit_ban_until,
+            User.submit_banned,
+            User.login_banned,
             User.created_at,
             submit_cnt_sq.label("submit_count"),
             solved_sq.label("solved"),
         ).order_by(User.id)
     ).mappings().all()
+    tz = config.get_tz()
+    now_dt = datetime.now(tz)
+    rows: list[dict] = []
+    for r in raw_rows:
+        item = dict(r)
+        remaining = 0
+        until_str = item.get("submit_ban_until")
+        if until_str:
+            try:
+                until_dt = datetime.strptime(until_str, "%Y-%m-%d %H:%M:%S").replace(tzinfo=tz)
+                diff = (until_dt - now_dt).total_seconds()
+                remaining = math.ceil(diff) if diff > 0 else 0
+            except ValueError:
+                remaining = 0
+        item["submit_ban_remaining"] = remaining
+        item["is_restricted"] = bool(item["login_banned"] or item["submit_banned"] or remaining > 0)
+        rows.append(item)
+    return rows
+
+
+@router.get("/users")
+def users(request: Request, conn: Session = Depends(get_db)):
+    require_admin(request, conn)
+    rows = _load_users_with_restrictions(conn)
     return render(request, conn, "admin/users.html", users=rows)
+
+
+@router.get("/restrictions")
+def restrictions(request: Request, conn: Session = Depends(get_db)):
+    require_admin(request, conn)
+    rows = _load_users_with_restrictions(conn)
+    return render(request, conn, "admin/restrictions.html", users=rows)
 
 
 @router.post("/users/{user_id}/toggle-admin")
@@ -965,6 +999,167 @@ def toggle_admin(request: Request, user_id: int, conn: Session = Depends(get_db)
             if u is not None:
                 u.is_admin = 0 if u.is_admin else 1
     return RedirectResponse("/admin/users", status_code=303)
+
+
+MAX_SUBMIT_BAN_SECONDS = 86400 * 365
+
+
+@router.post("/restrictions/bulk")
+def bulk_restrict_users(
+    request: Request,
+    user_ids: list[int] = Form(default=[]),
+    action: str = Form(...),
+    seconds: int = Form(0),
+    conn: Session = Depends(get_db),
+):
+    me = require_admin(request, conn)
+    target_ids = sorted(set(user_ids))
+    if not target_ids:
+        flash(request, "대상 사용자를 한 명 이상 선택해 주세요.", "error")
+        return RedirectResponse("/admin/restrictions", status_code=303)
+
+    valid_actions = {
+        "temp_ban",
+        "submit_ban",
+        "login_ban",
+        "clear_all",
+        "clear_temp",
+        "clear_submit_ban",
+        "clear_login_ban",
+    }
+    if action not in valid_actions:
+        flash(request, "올바르지 않은 제한 작업입니다.", "error")
+        return RedirectResponse("/admin/restrictions", status_code=303)
+
+    if action == "temp_ban" and (seconds < 1 or seconds > MAX_SUBMIT_BAN_SECONDS):
+        flash(request, f"임시 제출 제한 시간은 1~{MAX_SUBMIT_BAN_SECONDS}초 범위여야 합니다.", "error")
+        return RedirectResponse("/admin/restrictions", status_code=303)
+
+    applying_action = action in ("temp_ban", "submit_ban", "login_ban")
+    until_str = None
+    if action == "temp_ban":
+        until_dt = datetime.now(config.get_tz()) + timedelta(seconds=int(seconds))
+        until_str = until_dt.strftime("%Y-%m-%d %H:%M:%S")
+
+    updated = 0
+    skipped_self = 0
+    skipped_admin = 0
+    with transaction(conn):
+        for uid in target_ids:
+            if uid == me["id"]:
+                skipped_self += 1
+                continue
+            u = conn.get(User, uid)
+            if u is None:
+                continue
+            if applying_action and u.is_admin:
+                skipped_admin += 1
+                continue
+            if action == "temp_ban":
+                u.submit_ban_until = until_str
+            elif action == "submit_ban":
+                u.submit_banned = 1
+            elif action == "login_ban":
+                u.login_banned = 1
+            elif action == "clear_all":
+                u.submit_ban_until = None
+                u.submit_banned = 0
+                u.login_banned = 0
+            elif action == "clear_temp":
+                u.submit_ban_until = None
+            elif action == "clear_submit_ban":
+                u.submit_banned = 0
+            elif action == "clear_login_ban":
+                u.login_banned = 0
+            updated += 1
+
+    label_map = {
+        "temp_ban": f"{seconds}초 제출 제한 적용 ({until_str} 해제)",
+        "submit_ban": "제출 무기한 제한 적용",
+        "login_ban": "로그인 불가 적용",
+        "clear_all": "모든 제한 해제",
+        "clear_temp": "임시 제출 제한 해제",
+        "clear_submit_ban": "무기한 제출 제한 해제",
+        "clear_login_ban": "로그인 제한 해제",
+    }
+    msg = f"{updated}명에게 '{label_map[action]}' 처리를 완료했습니다."
+    notes = []
+    if skipped_self:
+        notes.append("본인 제외")
+    if skipped_admin:
+        notes.append(f"관리자 {skipped_admin}명 제외")
+    if notes:
+        msg += f" ({', '.join(notes)})"
+    flash(request, msg, "info" if updated > 0 else "error")
+    return RedirectResponse("/admin/restrictions", status_code=303)
+
+
+@router.post("/users/{user_id}/submit-ban-duration")
+def set_user_submit_ban_duration(
+    request: Request,
+    user_id: int,
+    seconds: int = Form(0),
+    conn: Session = Depends(get_db),
+):
+    me = require_admin(request, conn)
+    if me["id"] == user_id:
+        flash(request, "자기 자신에게는 제한을 걸 수 없습니다.", "error")
+        return RedirectResponse("/admin/restrictions", status_code=303)
+    if seconds < 0 or seconds > MAX_SUBMIT_BAN_SECONDS:
+        flash(request, f"제출 제한 시간은 0~{MAX_SUBMIT_BAN_SECONDS}초 범위여야 합니다.", "error")
+        return RedirectResponse("/admin/restrictions", status_code=303)
+    with transaction(conn):
+        u = conn.get(User, user_id)
+        if u is None:
+            flash(request, "사용자를 찾을 수 없습니다.", "error")
+        elif seconds == 0:
+            u.submit_ban_until = None
+            flash(request, f"{u.username}님의 임시 제출 제한을 해제했습니다.", "info")
+        elif u.is_admin:
+            flash(request, "관리자에게는 제한을 걸 수 없습니다. 먼저 관리자 권한을 해제해 주세요.", "error")
+        else:
+            until_dt = datetime.now(config.get_tz()) + timedelta(seconds=int(seconds))
+            u.submit_ban_until = until_dt.strftime("%Y-%m-%d %H:%M:%S")
+            flash(request, f"{u.username}님에게 {seconds}초 동안 제출 제한을 적용했습니다. ({u.submit_ban_until} 해제)", "info")
+    return RedirectResponse("/admin/restrictions", status_code=303)
+
+
+@router.post("/users/{user_id}/toggle-submit-ban")
+def toggle_user_submit_ban(request: Request, user_id: int, conn: Session = Depends(get_db)):
+    me = require_admin(request, conn)
+    if me["id"] == user_id:
+        flash(request, "자기 자신에게는 제한을 걸 수 없습니다.", "error")
+        return RedirectResponse("/admin/restrictions", status_code=303)
+    with transaction(conn):
+        u = conn.get(User, user_id)
+        if u is None:
+            flash(request, "사용자를 찾을 수 없습니다.", "error")
+        elif not u.submit_banned and u.is_admin:
+            flash(request, "관리자에게는 제한을 걸 수 없습니다. 먼저 관리자 권한을 해제해 주세요.", "error")
+        else:
+            u.submit_banned = 0 if u.submit_banned else 1
+            msg = "제출을 무기한 제한했습니다." if u.submit_banned else "무기한 제출 제한을 해제했습니다."
+            flash(request, f"{u.username}님의 {msg}", "info")
+    return RedirectResponse("/admin/restrictions", status_code=303)
+
+
+@router.post("/users/{user_id}/toggle-login-ban")
+def toggle_user_login_ban(request: Request, user_id: int, conn: Session = Depends(get_db)):
+    me = require_admin(request, conn)
+    if me["id"] == user_id:
+        flash(request, "자기 자신에게는 제한을 걸 수 없습니다.", "error")
+        return RedirectResponse("/admin/restrictions", status_code=303)
+    with transaction(conn):
+        u = conn.get(User, user_id)
+        if u is None:
+            flash(request, "사용자를 찾을 수 없습니다.", "error")
+        elif not u.login_banned and u.is_admin:
+            flash(request, "관리자에게는 제한을 걸 수 없습니다. 먼저 관리자 권한을 해제해 주세요.", "error")
+        else:
+            u.login_banned = 0 if u.login_banned else 1
+            msg = "로그인을 불가하도록 설정했습니다." if u.login_banned else "로그인 제한을 해제했습니다."
+            flash(request, f"{u.username}님의 {msg}", "info")
+    return RedirectResponse("/admin/restrictions", status_code=303)
 
 
 @router.post("/judgehosts/{hostname}/toggle")
