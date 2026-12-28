@@ -162,7 +162,7 @@
   <label>출력 <textarea name="output_spec" rows="5">{{ p.output_spec }}</textarea></label>
   <label>힌트 <textarea name="hint" rows="5">{{ p.hint }}</textarea></label>
   <label>노트 <span class="muted small">(선택 · PDF 지문 보기와 마크다운 보기 모두에 표시)</span><textarea name="note" rows="5">{{ p.note or '' }}</textarea></label>
-  <button class="btn btn-primary">{% if is_new %}등록{% else %}저장{% endif %}</button>
+  <button class="btn btn-primary" data-loading-text="{% if is_new %}등록 중...{% else %}저장 중...{% endif %}">{% if is_new %}등록{% else %}저장{% endif %}</button>
 </form>
 
 {% if not is_new %}

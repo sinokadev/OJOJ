@@ -47,7 +47,7 @@
       <label>출력 <textarea name="output_text" rows="6" class="mono"></textarea></label>
       <label class="small">또는 출력 파일 <input type="file" name="output_file"></label>
       <label class="check"><input type="checkbox" name="is_sample" value="1"> 예제로 표시</label>
-      <button class="btn btn-primary">추가</button>
+      <button class="btn btn-primary" data-loading-text="추가 중...">추가</button>
     </form>
   </section>
   <section>
@@ -58,7 +58,7 @@
       <label>ZIP 파일 <input type="file" name="archive" accept=".zip" required></label>
       <label>앞에서부터 예제로 표시할 개수 <input type="number" name="sample_count" value="0" min="0"></label>
       <label class="check"><input type="checkbox" name="replace" value="1"> 기존 테스트케이스 모두 삭제 후 교체</label>
-      <button class="btn btn-primary">업로드</button>
+      <button class="btn btn-primary" data-loading-text="업로드 중...">업로드</button>
     </form>
   </section>
 </div>

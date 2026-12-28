@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import math
 import re
+import threading
 from datetime import date, datetime, timedelta
 from urllib.parse import quote, urlencode
 
@@ -35,6 +36,8 @@ from ..security import (
 from ..templating import get_user_problem_states, render
 
 router = APIRouter(dependencies=[Depends(verify_csrf)])
+_submit_lock = threading.Lock()
+ACTIVE_SUBMISSION_RESULTS = ("PD", "JG")
 PAGE_SIZE = 50
 STATUS_PAGE_SIZE = 20
 JUDGEHOST_ONLINE_SECONDS = 60
@@ -390,6 +393,18 @@ def problem_asset(request: Request, problem_id: int, filename: str, conn: Sessio
 # --------------------------------------------------------------------------- submit
 
 
+def _get_active_submission(conn: Session, user_id: int) -> Submission | None:
+    return conn.scalars(
+        select(Submission)
+        .where(
+            Submission.user_id == user_id,
+            Submission.result.in_(ACTIVE_SUBMISSION_RESULTS),
+        )
+        .order_by(Submission.id.desc())
+        .limit(1)
+    ).first()
+
+
 @router.get("/problems/{problem_id}/submit")
 def submit_form(request: Request, problem_id: int, conn: Session = Depends(get_db)):
     user = require_user(request, conn)
@@ -400,6 +415,7 @@ def submit_form(request: Request, problem_id: int, conn: Session = Depends(get_d
     is_lang_restricted = config.parse_allowed_languages(p.allowed_languages) is not None
     last_lang = request.session.get("last_language", "cpp17")
     language = last_lang if last_lang in allowed_languages else next(iter(allowed_languages))
+    active_submission = _get_active_submission(conn, user["id"])
     return render(
         request,
         conn,
@@ -409,6 +425,7 @@ def submit_form(request: Request, problem_id: int, conn: Session = Depends(get_d
         source="",
         allowed_languages=allowed_languages,
         is_lang_restricted=is_lang_restricted,
+        active_submission=active_submission,
     )
 
 
@@ -451,20 +468,41 @@ def submit(
             source=source,
             allowed_languages=allowed_languages,
             is_lang_restricted=is_lang_restricted,
+            active_submission=_get_active_submission(conn, user["id"]),
         )
 
-    with transaction(conn):
-        conn.add(
-            Submission(
-                problem_id=problem_id,
-                user_id=user["id"],
+    with _submit_lock:
+        active_sub = _get_active_submission(conn, user["id"])
+        if active_sub is not None:
+            flash(
+                request,
+                f"채점 중인 제출(#{active_sub.id})이 있습니다. 채점이 끝난 후 다시 제출해 주세요.",
+                "error",
+            )
+            return render(
+                request,
+                conn,
+                "submit.html",
+                status_code=409,
+                p=p,
                 language=language,
                 source=source,
-                code_length=len(source.encode("utf-8")),
-                result="PD",
-                submitted_at=now(),
+                allowed_languages=allowed_languages,
+                is_lang_restricted=is_lang_restricted,
+                active_submission=active_sub,
             )
-        )
+        with transaction(conn):
+            conn.add(
+                Submission(
+                    problem_id=problem_id,
+                    user_id=user["id"],
+                    language=language,
+                    source=source,
+                    code_length=len(source.encode("utf-8")),
+                    result="PD",
+                    submitted_at=now(),
+                )
+            )
     request.session["last_language"] = language
     return RedirectResponse(f"/submissions?user={user['username']}", status_code=303)
 

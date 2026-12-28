@@ -185,31 +185,61 @@ document.addEventListener("DOMContentLoaded", () => {
     });
   }
 
-  // 7. Prevent accidental double-submission on large upload forms
-  document.querySelectorAll("form[data-submit-once]").forEach((form) => {
-    form.addEventListener("submit", (e) => {
-      if (form.dataset.submitting === "1") {
-        e.preventDefault();
-        return;
-      }
-      form.dataset.submitting = "1";
-      form.querySelectorAll("button[type='submit'], button:not([type])").forEach((btn) => {
+  // 7. Confirm dialogs + double-submission guard on all POST / data-submit-once forms
+  const lockForm = (form) => {
+    form.dataset.submitting = "1";
+    form
+      .querySelectorAll("button[type='submit'], button:not([type]), input[type='submit']")
+      .forEach((btn) => {
+        if (btn.disabled) return;
         btn.disabled = true;
+        btn.dataset.submitLocked = "1";
         if (btn.dataset.loadingText) {
+          if (btn.dataset.originalText === undefined) {
+            btn.dataset.originalText = btn.textContent;
+          }
           btn.textContent = btn.dataset.loadingText;
         }
       });
-    });
-  });
+  };
 
-  // 7b. Confirm dialogs without inline onsubmit handlers (CSP-safe)
-  document.querySelectorAll("form[data-confirm]").forEach((form) => {
-    form.addEventListener("submit", (e) => {
+  const unlockForm = (form) => {
+    delete form.dataset.submitting;
+    form.querySelectorAll("[data-submit-locked='1']").forEach((btn) => {
+      btn.disabled = false;
+      delete btn.dataset.submitLocked;
+      if (btn.dataset.originalText !== undefined) {
+        btn.textContent = btn.dataset.originalText;
+        delete btn.dataset.originalText;
+      }
+    });
+  };
+
+  document.addEventListener("submit", (e) => {
+    const form = e.target;
+    if (!(form instanceof HTMLFormElement)) return;
+    if (form.dataset.submitting === "1") {
+      e.preventDefault();
+      return;
+    }
+    if (e.defaultPrevented) return;
+    if (form.hasAttribute("data-confirm")) {
       const msg = form.dataset.confirm || "진행할까요?";
       if (!window.confirm(msg)) {
         e.preventDefault();
+        return;
       }
-    });
+    }
+    const method = (form.getAttribute("method") || "get").toLowerCase();
+    if (method === "post" || form.hasAttribute("data-submit-once")) {
+      lockForm(form);
+    }
+  });
+
+  window.addEventListener("pageshow", (e) => {
+    if (e.persisted) {
+      document.querySelectorAll("form[data-submitting='1']").forEach(unlockForm);
+    }
   });
 
   // 8. PDF.js statement viewer (responsive multi-page canvas renderer with zoom & fallback)

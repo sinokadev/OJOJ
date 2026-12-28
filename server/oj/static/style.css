@@ -313,8 +313,8 @@ button {
   white-space: nowrap;
   transition: background-color 0.12s, border-color 0.12s;
 }
-.btn:hover,
-button:hover {
+.btn:hover:not(:disabled),
+button:hover:not(:disabled) {
   background: var(--surface);
   text-decoration: none;
 }
@@ -329,7 +329,7 @@ button.small {
   border-color: var(--primary);
   color: #fff;
 }
-.btn-primary:hover {
+.btn-primary:hover:not(:disabled) {
   background: var(--primary-hover);
   border-color: var(--primary-hover);
   color: #fff;
@@ -340,10 +340,16 @@ button.small {
   border-color: var(--danger);
   color: #fff;
 }
-.btn-danger:hover {
+.btn-danger:hover:not(:disabled) {
   background: var(--danger-hover);
   border-color: var(--danger-hover);
   color: #fff;
+}
+.btn:disabled,
+button:disabled,
+input[type="submit"]:disabled {
+  cursor: not-allowed;
+  opacity: 0.6;
 }
 .btn-disabled {
   background: var(--surface);
