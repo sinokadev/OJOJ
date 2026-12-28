@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+import subprocess
 from pathlib import Path
 
 from fastapi import Request
@@ -25,10 +27,29 @@ def _static_version() -> str:
     return str(max(mtimes)) if mtimes else "1"
 
 
+def _git_commit() -> str:
+    env_commit = os.environ.get("OJ_GIT_COMMIT", "").strip()
+    if env_commit:
+        return env_commit[:7]
+    repo_root = Path(__file__).resolve().parents[2]
+    try:
+        out = subprocess.check_output(
+            ["git", "rev-parse", "--short", "HEAD"],
+            cwd=repo_root,
+            stderr=subprocess.DEVNULL,
+            text=True,
+            timeout=2,
+        ).strip()
+        return out
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
 templates = Jinja2Templates(directory=str(Path(__file__).parent / "templates"))
 templates.env.globals.update(
     site_name=config.SITE_NAME,
     static_version=_static_version(),
+    git_commit=_git_commit(),
     LANGUAGES=config.LANGUAGES,
     RESULTS=config.RESULTS,
     PROBLEM_CATEGORIES=config.PROBLEM_CATEGORIES,

@@ -8,10 +8,13 @@ RUN apt-get update \
 
 WORKDIR /app/server
 
+ARG OJ_GIT_COMMIT=""
+
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     TZ=Asia/Seoul \
-    OJ_DATA_DIR=/data
+    OJ_DATA_DIR=/data \
+    OJ_GIT_COMMIT=${OJ_GIT_COMMIT}
 
 COPY server/pyproject.toml ./
 RUN python3 -c "import subprocess, sys, tomllib; deps = tomllib.load(open('pyproject.toml', 'rb'))['project']['dependencies']; subprocess.check_call([sys.executable, '-m', 'pip', 'install', '--no-cache-dir', *deps])"
