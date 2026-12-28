@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 
 from .. import config, ratelimit
 from ..db import get_db, now, transaction
-from ..models import BoardPost, BoardPostLike, Problem, User
+from ..models import BoardComment, BoardPost, BoardPostLike, Problem, User
 from ..security import current_user, flash, require_admin, require_user, verify_csrf
 from ..templating import get_user_problem_states, render
 
@@ -133,8 +133,20 @@ def board_list(
         .correlate(BoardPost)
         .scalar_subquery()
     )
+    comment_cnt_sq = (
+        select(func.count(BoardComment.id))
+        .where(BoardComment.post_id == BoardPost.id)
+        .correlate(BoardPost)
+        .scalar_subquery()
+    )
     rows = db.execute(
-        select(BoardPost, User.username, Problem, like_cnt_sq.label("like_count"))
+        select(
+            BoardPost,
+            User.username,
+            Problem,
+            like_cnt_sq.label("like_count"),
+            comment_cnt_sq.label("comment_count"),
+        )
         .join(User, User.id == BoardPost.user_id)
         .outerjoin(Problem, Problem.id == BoardPost.problem_id)
         .where(*conditions)
@@ -144,7 +156,7 @@ def board_list(
     ).all()
 
     posts = []
-    for post_obj, username, prob_obj, like_count in rows:
+    for post_obj, username, prob_obj, like_count, comment_count in rows:
         vis_pid, vis_ptitle = _visible_problem_fields(prob_obj, user)
         posts.append(
             {
@@ -153,6 +165,7 @@ def board_list(
                 "username": username,
                 "is_pinned": bool(post_obj.is_pinned),
                 "like_count": int(like_count or 0),
+                "comment_count": int(comment_count or 0),
                 "created_at": post_obj.created_at,
                 "problem_id": vis_pid,
                 "problem_title": vis_ptitle,
@@ -327,6 +340,25 @@ def board_detail(
         "updated_at": post_obj.updated_at,
     }
 
+    comment_rows = db.execute(
+        select(BoardComment, User.username)
+        .join(User, User.id == BoardComment.user_id)
+        .where(BoardComment.post_id == post_id)
+        .order_by(BoardComment.id.asc())
+    ).all()
+    comments = [
+        {
+            "id": c.id,
+            "user_id": c.user_id,
+            "username": c_username,
+            "content": c.content,
+            "created_at": c.created_at,
+            "updated_at": c.updated_at,
+            "can_delete": bool(user and (user["is_admin"] or user["id"] == c.user_id)),
+        }
+        for c, c_username in comment_rows
+    ]
+
     return render(
         request,
         db,
@@ -335,6 +367,7 @@ def board_detail(
         board_info=config.BOARD_CATEGORIES[board_code],
         can_edit=can_edit,
         can_pin=can_pin,
+        comments=comments,
         my_problems=my_problems,
     )
 
@@ -494,3 +527,61 @@ def board_toggle_pin(
 
     flash(request, "게시글을 상단에 고정했습니다." if new_pin else "게시글 고정을 해제했습니다.", "success")
     return RedirectResponse(f"/board/{post_id}", status_code=303)
+
+
+@router.post("/board/{post_id}/comments")
+def board_comment_create(
+    request: Request,
+    post_id: int,
+    content: str = Form(""),
+    db: Session = Depends(get_db),
+):
+    user = require_user(request, db)
+    ratelimit.check_rate_limit("board_comment", f"uid:{user['id']}", limit=30, window_seconds=300)
+
+    if db.get(BoardPost, post_id) is None:
+        raise HTTPException(404, "게시글을 찾을 수 없습니다.")
+
+    content_clean = content.replace("\r\n", "\n").strip()
+    if not content_clean:
+        flash(request, "댓글 내용을 입력해 주세요.", "error")
+        return RedirectResponse(f"/board/{post_id}#comments", status_code=303)
+    if len(content_clean) > config.MAX_COMMENT_CONTENT_LEN:
+        flash(request, f"댓글은 {config.MAX_COMMENT_CONTENT_LEN}자 이하로 입력해 주세요.", "error")
+        return RedirectResponse(f"/board/{post_id}#comments", status_code=303)
+
+    ts = now()
+    with transaction(db):
+        db.add(
+            BoardComment(
+                post_id=post_id,
+                user_id=user["id"],
+                content=content_clean,
+                created_at=ts,
+                updated_at=ts,
+            )
+        )
+
+    flash(request, "댓글을 작성했습니다.", "success")
+    return RedirectResponse(f"/board/{post_id}#comments", status_code=303)
+
+
+@router.post("/board/{post_id}/comments/{comment_id}/delete")
+def board_comment_delete(
+    request: Request,
+    post_id: int,
+    comment_id: int,
+    db: Session = Depends(get_db),
+):
+    user = require_user(request, db)
+    comment = db.get(BoardComment, comment_id)
+    if comment is None or comment.post_id != post_id:
+        raise HTTPException(404, "댓글을 찾을 수 없습니다.")
+    if not (user["is_admin"] or user["id"] == comment.user_id):
+        raise HTTPException(403, "댓글을 삭제할 권한이 없습니다.")
+
+    with transaction(db):
+        db.delete(comment)
+
+    flash(request, "댓글을 삭제했습니다.", "info")
+    return RedirectResponse(f"/board/{post_id}#comments", status_code=303)

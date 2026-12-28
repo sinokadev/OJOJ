@@ -283,6 +283,14 @@ def _m018_user_restrictions_sync(session: Session) -> None:
         session.execute(text("ALTER TABLE users ADD COLUMN login_banned INTEGER NOT NULL DEFAULT 0"))
 
 
+def _m019_board_comments(session: Session) -> None:
+    bind = session.get_bind()
+    Base.metadata.create_all(
+        bind=bind,
+        tables=[Base.metadata.tables["board_comments"]],
+    )
+
+
 MIGRATIONS: list[tuple[str, str, Callable[[Session], None]]] = [
     ("001", "user_profile_columns", _m001_user_profile_columns),
     ("002", "problem_category_and_special_judge", _m002_problem_category_and_special_judge),
@@ -302,6 +310,7 @@ MIGRATIONS: list[tuple[str, str, Callable[[Session], None]]] = [
     ("016", "problem_source_code", _m016_problem_source_code),
     ("017", "user_restrictions", _m017_user_restrictions),
     ("018", "user_restrictions_sync", _m018_user_restrictions_sync),
+    ("019", "board_comments", _m019_board_comments),
 ]
 
 

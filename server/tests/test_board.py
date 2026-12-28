@@ -335,6 +335,68 @@ class BoardFeatureTests(unittest.TestCase):
         self.assertEqual(alice.post(f"/board/{post_id}/delete", {"csrf_token": alice_csrf})[0], 303)
         self.assertEqual(alice.get(f"/board/{post_id}")[0], 404)
 
+    def test_comments_create_list_count_and_delete_permissions(self) -> None:
+        alice = _SimpleAsgiClient(self.app)
+        bob = _SimpleAsgiClient(self.app)
+        admin = _SimpleAsgiClient(self.app)
+        alice_csrf = self._login(alice, "alice")
+        bob_csrf = self._login(bob, "bob")
+        admin_csrf = self._login(admin, "admin")
+
+        st, hdrs, _ = alice.post(
+            "/board/new",
+            {"csrf_token": alice_csrf, "title": "댓글 테스트", "content": "본문"},
+        )
+        self.assertEqual(st, 303)
+        post_id = int(hdrs["location"].rsplit("/", 1)[-1])
+
+        # Empty comment is rejected (redirect with flash, no comment created)
+        st, hdrs, _ = bob.post(
+            f"/board/{post_id}/comments",
+            {"csrf_token": bob_csrf, "content": "   "},
+        )
+        self.assertEqual(st, 303)
+
+        # Bob posts a comment containing HTML/script -> escaped when rendered
+        st, hdrs, _ = bob.post(
+            f"/board/{post_id}/comments",
+            {"csrf_token": bob_csrf, "content": "좋은 글이네요! <script>alert(1)</script>"},
+        )
+        self.assertEqual(st, 303)
+        self.assertTrue(hdrs["location"].endswith(f"/board/{post_id}#comments"))
+
+        _, _, detail = alice.get(f"/board/{post_id}")
+        self.assertIn("좋은 글이네요!", detail)
+        self.assertIn("&lt;script&gt;alert(1)&lt;/script&gt;", detail)
+        self.assertNotIn("<script>alert(1)</script>", detail)
+        self.assertIn("댓글 1", detail)
+
+        # Board list shows [1]
+        _, _, lst = alice.get("/board")
+        self.assertIn("[1]", lst)
+
+        # Alice cannot delete Bob's comment -> 403
+        import re
+
+        m = re.search(rf'/board/{post_id}/comments/(\d+)/delete', bob.get(f"/board/{post_id}")[2])
+        self.assertIsNotNone(m)
+        cid = int(m.group(1))
+        self.assertEqual(alice.post(f"/board/{post_id}/comments/{cid}/delete", {"csrf_token": alice_csrf})[0], 403)
+
+        # Bob deletes own comment -> 303, count back to 0
+        self.assertEqual(bob.post(f"/board/{post_id}/comments/{cid}/delete", {"csrf_token": bob_csrf})[0], 303)
+        _, _, detail_after = alice.get(f"/board/{post_id}")
+        self.assertNotIn("좋은 글이네요!", detail_after)
+        self.assertIn("댓글 0", detail_after)
+
+        # Admin can delete someone else's comment
+        bob.post(f"/board/{post_id}/comments", {"csrf_token": bob_csrf, "content": "관리자 삭제 테스트"})
+        m2 = re.search(rf'/board/{post_id}/comments/(\d+)/delete', admin.get(f"/board/{post_id}")[2])
+        self.assertIsNotNone(m2)
+        cid2 = int(m2.group(1))
+        self.assertEqual(admin.post(f"/board/{post_id}/comments/{cid2}/delete", {"csrf_token": admin_csrf})[0], 303)
+        self.assertNotIn("관리자 삭제 테스트", alice.get(f"/board/{post_id}")[2])
+
 
 if __name__ == "__main__":
     unittest.main()

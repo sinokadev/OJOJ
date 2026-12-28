@@ -58,6 +58,7 @@
       </td>
       <td>
         <a class="board-title-link" href="/board/{{ post.id }}">{{ post.title }}</a>
+        {% if post.comment_count > 0 %}<span class="board-comment-count">[{{ post.comment_count }}]</span>{% endif %}
       </td>
       <td>{{ user_link(post.username) }}</td>
       <td class="num">

@@ -278,6 +278,7 @@ BOARD_CATEGORIES: dict[str, dict] = {
 }
 MAX_POST_TITLE_LEN = 120
 MAX_POST_CONTENT_LEN = 30000
+MAX_COMMENT_CONTENT_LEN = 2000
 
 VALIDATOR_LANGS: dict[str, dict] = {
     "python3": {"name": "Python 3", "ext": ".py"},

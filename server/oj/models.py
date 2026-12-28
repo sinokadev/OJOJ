@@ -35,6 +35,7 @@ class User(Base):
     submissions: Mapped[list[Submission]] = relationship(back_populates="user", cascade="all, delete-orphan")
     board_posts: Mapped[list[BoardPost]] = relationship(back_populates="user", cascade="all, delete-orphan")
     board_likes: Mapped[list[BoardPostLike]] = relationship(back_populates="user", cascade="all, delete-orphan")
+    board_comments: Mapped[list[BoardComment]] = relationship(back_populates="user", cascade="all, delete-orphan")
 
 
 class SourceGroup(Base):
@@ -239,6 +240,25 @@ class BoardPost(Base):
     user: Mapped[User] = relationship(back_populates="board_posts")
     problem: Mapped[Problem | None] = relationship(back_populates="board_posts")
     likes: Mapped[list[BoardPostLike]] = relationship(back_populates="post", cascade="all, delete-orphan")
+    comments: Mapped[list[BoardComment]] = relationship(back_populates="post", cascade="all, delete-orphan")
+
+
+class BoardComment(Base):
+    __tablename__ = "board_comments"
+    __table_args__ = (
+        Index("idx_board_comments_post", "post_id", "id"),
+        Index("idx_board_comments_user", "user_id"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    post_id: Mapped[int] = mapped_column(Integer, ForeignKey("board_posts.id", ondelete="CASCADE"), nullable=False)
+    user_id: Mapped[int] = mapped_column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    content: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[str] = mapped_column(Text, nullable=False)
+    updated_at: Mapped[str] = mapped_column(Text, nullable=False)
+
+    post: Mapped[BoardPost] = relationship(back_populates="comments")
+    user: Mapped[User] = relationship(back_populates="board_comments")
 
 
 class BoardPostLike(Base):
