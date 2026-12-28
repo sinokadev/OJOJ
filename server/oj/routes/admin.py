@@ -241,8 +241,8 @@ async def _problem_form_values(form, existing: Problem | None = None) -> tuple[d
         values["pass_limit"] = 1
     if not values["title"]:
         error = "제목을 입력해 주세요."
-    elif not (100 <= values["time_limit_ms"] <= 60000):
-        error = "시간 제한은 0.1초 ~ 60초 사이여야 합니다."
+    elif not (10 <= values["time_limit_ms"] <= 60000):
+        error = "시간 제한은 0.01초 ~ 60초 사이여야 합니다."
     elif not (16 <= values["memory_limit_mb"] <= 4096):
         error = "메모리 제한은 16MB ~ 4096MB 사이여야 합니다."
     elif not (1 <= values["pass_limit"] <= 100):

@@ -2769,8 +2769,8 @@ def _parse_package_files(
     except (ValueError, TypeError):
         raise PackageImportError("메타데이터 파싱", f"시간 제한(timelimit) 값이 올바르지 않습니다: '{raw_tl}'")
     time_limit_ms = int(round(tl_sec * 1000))
-    if not (100 <= time_limit_ms <= 60000):
-        raise PackageImportError("메타데이터 파싱", f"시간 제한은 0.1초 ~ 60초 사이여야 합니다. (입력값: {tl_sec}초)")
+    if not (10 <= time_limit_ms <= 60000):
+        raise PackageImportError("메타데이터 파싱", f"시간 제한은 0.01초 ~ 60초 사이여야 합니다. (입력값: {tl_sec}초)")
 
     fallback_mem = pmeta.get("memory_limit") or pmeta.get("memory")
     raw_mem = (
