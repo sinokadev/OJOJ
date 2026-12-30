@@ -14,6 +14,7 @@
     <tr>
       <th class="num">ID</th>
       <th>아이디</th>
+      <th>이메일</th>
       <th>권한</th>
       <th class="num">제출</th>
       <th class="num">맞힌 문제</th>
@@ -27,6 +28,14 @@
     <tr>
       <td class="num">{{ u.id }}</td>
       <td>{{ user_link(u.username) }}</td>
+      <td class="small">
+        {% if u.email %}
+          {{ u.email }}
+          {% if u.email_verified %}<span class="tag tag-ac">인증됨</span>{% else %}<span class="tag">미인증</span>{% endif %}
+        {% else %}
+          <span class="muted">-</span>
+        {% endif %}
+      </td>
       <td>{% if u.is_admin %}<span class="tag tag-ac">관리자</span>{% else %}사용자{% endif %}</td>
       <td class="num">{{ u.submit_count }}</td>
       <td class="num">{{ u.solved }}</td>
@@ -36,6 +45,10 @@
         <form method="post" action="/admin/users/{{ u.id }}/toggle-admin" class="inline">
           <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
           <button class="btn small">{% if u.is_admin %}관리자 해제{% else %}관리자 지정{% endif %}</button>
+        </form>
+        <form method="post" action="/admin/users/{{ u.id }}/delete" class="inline" data-confirm="사용자 '{{ u.username }}' 계정을 삭제할까요? 제출 기록과 게시글도 함께 삭제되며 되돌릴 수 없습니다.">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <button class="btn small btn-danger">계정 삭제</button>
         </form>{% endif %}
       </td>
     </tr>

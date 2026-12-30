@@ -291,6 +291,19 @@ def _m019_board_comments(session: Session) -> None:
     )
 
 
+def _m020_email_verification(session: Session) -> None:
+    cols = _table_columns(session, "users")
+    if "email_verified" not in cols:
+        session.execute(text("ALTER TABLE users ADD COLUMN email_verified INTEGER NOT NULL DEFAULT 0"))
+    if "email_verified_at" not in cols:
+        session.execute(text("ALTER TABLE users ADD COLUMN email_verified_at TEXT DEFAULT NULL"))
+    bind = session.get_bind()
+    Base.metadata.create_all(
+        bind=bind,
+        tables=[Base.metadata.tables["email_tokens"]],
+    )
+
+
 MIGRATIONS: list[tuple[str, str, Callable[[Session], None]]] = [
     ("001", "user_profile_columns", _m001_user_profile_columns),
     ("002", "problem_category_and_special_judge", _m002_problem_category_and_special_judge),
@@ -311,6 +324,7 @@ MIGRATIONS: list[tuple[str, str, Callable[[Session], None]]] = [
     ("017", "user_restrictions", _m017_user_restrictions),
     ("018", "user_restrictions_sync", _m018_user_restrictions_sync),
     ("019", "board_comments", _m019_board_comments),
+    ("020", "email_verification", _m020_email_verification),
 ]
 
 

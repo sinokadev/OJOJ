@@ -13,8 +13,14 @@
   </div>
   <form method="post" action="/settings/profile" class="problem-form">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-    <label>Gravatar 이메일 <span class="muted small">(원문은 저장만 되며, Gravatar 조회용 SHA-256 해시가 아바타 URL에 사용됩니다)</span>
-      <input type="text" name="email" value="{{ profile.email }}" placeholder="you@example.com" maxlength="120">
+    <label>이메일
+      {% if profile.email and profile.email_verified %}
+        <span class="tag tag-ac">인증됨</span>
+      {% elif profile.email and email_enabled %}
+        <span class="tag">미인증</span>
+      {% endif %}
+      <span class="muted small">(Gravatar 조회용 SHA-256 해시에도 사용됩니다{% if email_required %} · 필수{% endif %})</span>
+      <input type="email" name="email" value="{{ profile.email }}" placeholder="you@example.com" maxlength="120" {% if email_required %}required{% endif %}>
     </label>
     <label>소개 <span class="muted small">(최대 500자)</span>
       <textarea name="bio" rows="5" maxlength="500" placeholder="간단한 자기소개를 적어주세요.">{{ profile.bio }}</textarea>
@@ -24,4 +30,40 @@
     </div>
   </form>
 </div>
+
+{% if email_enabled and profile.email and not profile.email_verified %}
+<div class="flash flash-info" style="margin-top: 16px;">
+  아직 이메일 인증이 완료되지 않았습니다.
+  <form method="post" action="/verify-email/resend" class="inline" style="margin-left: 8px;">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <input type="hidden" name="next" value="/settings/profile">
+    <button class="btn small" type="submit">인증 메일 재발송</button>
+  </form>
+</div>
+{% endif %}
+
+<section style="margin-top: 32px; max-width: 520px;">
+  <h2>비밀번호 변경</h2>
+  <form method="post" action="/settings/password" class="problem-form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <input type="hidden" name="next" value="/settings/profile">
+    {% if has_password %}
+    <label>현재 비밀번호
+      <input type="password" name="current_password" maxlength="256" required>
+    </label>
+    {% endif %}
+    <label>새 비밀번호
+      <input type="password" name="new_password" minlength="8" maxlength="256" required>
+    </label>
+    <label>새 비밀번호 확인
+      <input type="password" name="new_password2" minlength="8" maxlength="256" required>
+    </label>
+    <div>
+      <button class="btn btn-primary" type="submit">비밀번호 변경</button>
+    </div>
+  </form>
+  {% if email_enabled %}
+  <p class="muted small" style="margin-top: 8px;">현재 비밀번호를 잊으셨나요? <a href="/forgot-password">이메일로 비밀번호 재설정</a></p>
+  {% endif %}
+</section>
 {% endblock %}

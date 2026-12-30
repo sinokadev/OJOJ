@@ -945,6 +945,8 @@ def _load_users_with_restrictions(conn: Session) -> list[dict]:
         select(
             User.id,
             User.username,
+            User.email,
+            User.email_verified,
             User.is_admin,
             User.submit_ban_until,
             User.submit_banned,
@@ -998,6 +1000,28 @@ def toggle_admin(request: Request, user_id: int, conn: Session = Depends(get_db)
             u = conn.get(User, user_id)
             if u is not None:
                 u.is_admin = 0 if u.is_admin else 1
+    return RedirectResponse("/admin/users", status_code=303)
+
+
+@router.post("/users/{user_id}/delete")
+def delete_user(request: Request, user_id: int, conn: Session = Depends(get_db)):
+    me = require_admin(request, conn)
+    if me["id"] == user_id:
+        flash(request, "자기 자신의 계정은 삭제할 수 없습니다.", "error")
+        return RedirectResponse("/admin/users", status_code=303)
+    with transaction(conn):
+        u = conn.get(User, user_id)
+        if u is None:
+            flash(request, "사용자를 찾을 수 없습니다.", "error")
+            return RedirectResponse("/admin/users", status_code=303)
+        if u.is_admin:
+            admin_cnt = conn.scalar(select(func.count(User.id)).where(User.is_admin == 1)) or 0
+            if admin_cnt <= 1:
+                flash(request, "마지막 관리자 계정은 삭제할 수 없습니다.", "error")
+                return RedirectResponse("/admin/users", status_code=303)
+        uname = u.username
+        conn.delete(u)
+    flash(request, f"사용자 '{uname}' 계정이 삭제되었습니다.", "success")
     return RedirectResponse("/admin/users", status_code=303)
 
 

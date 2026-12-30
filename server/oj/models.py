@@ -26,6 +26,8 @@ class User(Base):
     password_hash: Mapped[str] = mapped_column(Text, nullable=False)
     is_admin: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
     email: Mapped[str] = mapped_column(Text, nullable=False, default="", server_default="")
+    email_verified: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    email_verified_at: Mapped[str | None] = mapped_column(Text, nullable=True, default=None)
     bio: Mapped[str] = mapped_column(Text, nullable=False, default="", server_default="")
     submit_ban_until: Mapped[str | None] = mapped_column(Text, nullable=True, default=None)
     submit_banned: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
@@ -36,6 +38,7 @@ class User(Base):
     board_posts: Mapped[list[BoardPost]] = relationship(back_populates="user", cascade="all, delete-orphan")
     board_likes: Mapped[list[BoardPostLike]] = relationship(back_populates="user", cascade="all, delete-orphan")
     board_comments: Mapped[list[BoardComment]] = relationship(back_populates="user", cascade="all, delete-orphan")
+    email_tokens: Mapped[list[EmailToken]] = relationship(back_populates="user", cascade="all, delete-orphan")
 
 
 class SourceGroup(Base):
@@ -273,6 +276,25 @@ class BoardPostLike(Base):
 
     post: Mapped[BoardPost] = relationship(back_populates="likes")
     user: Mapped[User] = relationship(back_populates="board_likes")
+
+
+class EmailToken(Base):
+    __tablename__ = "email_tokens"
+    __table_args__ = (
+        Index("idx_email_tokens_user_purpose", "user_id", "purpose"),
+        Index("idx_email_tokens_hash", "token_hash"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    user_id: Mapped[int] = mapped_column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    email: Mapped[str] = mapped_column(Text, nullable=False)
+    purpose: Mapped[str] = mapped_column(Text, nullable=False)
+    token_hash: Mapped[str] = mapped_column(Text, nullable=False, unique=True)
+    expires_at: Mapped[str] = mapped_column(Text, nullable=False)
+    used_at: Mapped[str | None] = mapped_column(Text, nullable=True, default=None)
+    created_at: Mapped[str] = mapped_column(Text, nullable=False)
+
+    user: Mapped[User] = relationship(back_populates="email_tokens")
 
 
 class SchemaMigration(Base):

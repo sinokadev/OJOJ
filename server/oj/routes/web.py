@@ -15,7 +15,7 @@ from sqlalchemy import String, case, cast, distinct, exists, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from .. import assets, config, db as db_mod, judging, ratelimit, sources as src_svc, testcases
+from .. import assets, config, db as db_mod, judging, mailer, ratelimit, sources as src_svc, testcases
 from ..db import get_db, now, transaction
 from ..markdown_render import render_markdown
 from ..models import Judgehost, Judging, JudgingRun, Problem, Submission, Testcase, User
@@ -30,6 +30,7 @@ from ..security import (
     needs_rehash,
     require_user,
     safe_next_url,
+    user_needs_account_setup,
     verify_csrf,
     verify_password,
 )
@@ -1019,7 +1020,17 @@ def profile_settings_form(request: Request, conn: Session = Depends(get_db)):
     row = conn.get(User, me["id"])
     assert row is not None
     avatar = gravatar_url(row.email, row.username, size=160)
-    return render(request, conn, "profile_settings.html", profile=row, avatar=avatar)
+    ec = config.get_email_config()
+    return render(
+        request,
+        conn,
+        "profile_settings.html",
+        profile=row,
+        avatar=avatar,
+        email_enabled=ec["enabled"],
+        has_password=bool((row.password_hash or "").strip()),
+        email_required=config.is_email_verification_required() or config.is_account_setup_required(),
+    )
 
 
 @router.post("/settings/profile")
@@ -1030,15 +1041,181 @@ def profile_settings_save(
     conn: Session = Depends(get_db),
 ):
     me = require_user(request, conn)
-    email = email.strip()[:120]
+    email = email.strip().lower()[:120]
     bio = bio.replace("\r\n", "\n").strip()[:500]
+    ec = config.get_email_config()
+
+    u = conn.get(User, me["id"])
+    if u is None:
+        raise HTTPException(404, "사용자를 찾을 수 없습니다.")
+
+    old_email = (u.email or "").strip().lower()
+    email_changed = email != old_email
+
+    if email_changed and email:
+        ok, err = config.is_email_allowed(email)
+        if not ok:
+            flash(request, err or "허용되지 않은 이메일 주소입니다.", "error")
+            return RedirectResponse("/settings/profile", status_code=303)
+        dup = conn.scalar(
+            select(User.id).where(func.lower(User.email) == email, User.id != me["id"])
+        )
+        if dup is not None:
+            flash(request, "이미 다른 계정에서 사용 중인 이메일 주소입니다.", "error")
+            return RedirectResponse("/settings/profile", status_code=303)
+    elif email_changed and not email and (ec["require_verification_on_signup"] or ec["require_account_setup"]):
+        flash(request, "현재 시스템 설정상 이메일 주소는 비워둘 수 없습니다.", "error")
+        return RedirectResponse("/settings/profile", status_code=303)
+
     with transaction(conn):
-        u = conn.get(User, me["id"])
-        if u is not None:
-            u.email = email
-            u.bio = bio
-    flash(request, "프로필이 저장되었습니다.", "success")
+        u.email = email
+        u.bio = bio
+        if email_changed:
+            u.email_verified = 0
+            u.email_verified_at = None
+
+    if email_changed and email and ec["enabled"]:
+        try:
+            ratelimit.check_rate_limit("verify_email", f"u:{me['id']}", limit=5, window_seconds=600)
+            mailer.send_verification_email(request, conn, user_id=u.id, username=u.username, email=email)
+            flash(request, "프로필이 저장되었으며 새 이메일 주소로 인증 메일을 발송했습니다.", "success")
+        except HTTPException:
+            flash(request, "프로필은 저장되었지만 인증 메일 재발송 한도를 초과했습니다. 잠시 후 다시 시도해 주세요.", "error")
+        except mailer.EmailDeliveryError as exc:
+            flash(request, f"프로필은 저장되었지만 인증 메일 발송에 실패했습니다: {exc}", "error")
+    else:
+        flash(request, "프로필이 저장되었습니다.", "success")
     return RedirectResponse(f"/users/{me['username']}", status_code=303)
+
+
+@router.post("/settings/password")
+def password_change_save(
+    request: Request,
+    current_password: str = Form(""),
+    new_password: str = Form(""),
+    new_password2: str = Form(""),
+    next: str = Form("/settings/profile"),
+    conn: Session = Depends(get_db),
+):
+    me = require_user(request, conn)
+    ratelimit.check_rate_limit("pw_change", f"u:{me['id']}", limit=10, window_seconds=300)
+    target = _safe_next(next)
+    u = conn.get(User, me["id"])
+    if u is None:
+        raise HTTPException(404, "사용자를 찾을 수 없습니다.")
+
+    has_pw = bool((u.password_hash or "").strip())
+    if has_pw and not verify_password(current_password, u.password_hash):
+        flash(request, "현재 비밀번호가 올바르지 않습니다.", "error")
+        return RedirectResponse(target, status_code=303)
+    if len(new_password) < MIN_PASSWORD_LEN:
+        flash(request, f"새 비밀번호는 {MIN_PASSWORD_LEN}자 이상이어야 합니다.", "error")
+        return RedirectResponse(target, status_code=303)
+    if len(new_password) > MAX_PASSWORD_LEN:
+        flash(request, f"새 비밀번호는 최대 {MAX_PASSWORD_LEN}자까지 입력할 수 있습니다.", "error")
+        return RedirectResponse(target, status_code=303)
+    if new_password != new_password2:
+        flash(request, "새 비밀번호가 일치하지 않습니다.", "error")
+        return RedirectResponse(target, status_code=303)
+
+    pw_hash = hash_password(new_password)
+    with transaction(conn):
+        u.password_hash = pw_hash
+    login_session(request, u.id, pw_hash)
+    flash(request, "비밀번호가 변경되었습니다.", "success")
+    return RedirectResponse(target, status_code=303)
+
+
+@router.get("/settings/setup")
+def account_setup_form(request: Request, conn: Session = Depends(get_db)):
+    me = require_user(request, conn)
+    u = conn.get(User, me["id"])
+    assert u is not None
+    ec = config.get_email_config()
+    needs_password = not bool((u.password_hash or "").strip())
+    needs_email = not bool((u.email or "").strip())
+    needs_verify = bool(ec["enabled"] and ec["require_verification_on_signup"] and not u.email_verified)
+    if not (needs_password or needs_email or needs_verify):
+        return RedirectResponse("/", status_code=303)
+    return render(
+        request,
+        conn,
+        "account_setup.html",
+        profile=u,
+        email_enabled=ec["enabled"],
+        needs_password=needs_password,
+        needs_email=needs_email,
+        needs_verify=needs_verify,
+    )
+
+
+@router.post("/settings/setup")
+def account_setup_save(
+    request: Request,
+    email: str = Form(""),
+    new_password: str = Form(""),
+    new_password2: str = Form(""),
+    conn: Session = Depends(get_db),
+):
+    me = require_user(request, conn)
+    u = conn.get(User, me["id"])
+    if u is None:
+        raise HTTPException(404, "사용자를 찾을 수 없습니다.")
+    ec = config.get_email_config()
+    needs_password = not bool((u.password_hash or "").strip())
+    old_email = (u.email or "").strip().lower()
+    email_clean = email.strip().lower()[:120]
+
+    errors: list[str] = []
+    if needs_password:
+        if len(new_password) < MIN_PASSWORD_LEN:
+            errors.append(f"비밀번호는 {MIN_PASSWORD_LEN}자 이상이어야 합니다.")
+        elif len(new_password) > MAX_PASSWORD_LEN:
+            errors.append(f"비밀번호는 최대 {MAX_PASSWORD_LEN}자까지 입력할 수 있습니다.")
+        elif new_password != new_password2:
+            errors.append("비밀번호가 일치하지 않습니다.")
+
+    if not email_clean:
+        errors.append("이메일 주소를 입력해 주세요.")
+    elif email_clean != old_email:
+        ok, err = config.is_email_allowed(email_clean)
+        if not ok:
+            errors.append(err or "허용되지 않은 이메일 주소입니다.")
+        elif conn.scalar(select(User.id).where(func.lower(User.email) == email_clean, User.id != u.id)) is not None:
+            errors.append("이미 다른 계정에서 사용 중인 이메일 주소입니다.")
+
+    if errors:
+        for msg in errors:
+            flash(request, msg, "error")
+        return RedirectResponse("/settings/setup", status_code=303)
+
+    new_hash = u.password_hash
+    email_changed = email_clean != old_email
+    with transaction(conn):
+        if needs_password:
+            new_hash = hash_password(new_password)
+            u.password_hash = new_hash
+        if email_changed:
+            u.email = email_clean
+            u.email_verified = 0
+            u.email_verified_at = None
+
+    if needs_password:
+        login_session(request, u.id, new_hash)
+
+    if ec["enabled"] and (email_changed or (ec["require_verification_on_signup"] and not u.email_verified)):
+        try:
+            ratelimit.check_rate_limit("verify_email", f"u:{u.id}", limit=5, window_seconds=600)
+            mailer.send_verification_email(request, conn, user_id=u.id, username=u.username, email=email_clean)
+            flash(request, "설정을 저장하고 인증 메일을 발송했습니다. 메일함의 링크를 클릭해 주세요.", "success")
+        except HTTPException:
+            flash(request, "인증 메일 발송 한도를 초과했습니다. 잠시 후 다시 시도해 주세요.", "error")
+        except mailer.EmailDeliveryError as exc:
+            flash(request, f"설정은 저장되었지만 인증 메일 발송에 실패했습니다: {exc}", "error")
+        return RedirectResponse("/settings/setup", status_code=303)
+
+    flash(request, "계정 설정이 완료되었습니다.", "success")
+    return RedirectResponse("/", status_code=303)
 
 
 # --------------------------------------------------------------------------- auth
@@ -1050,7 +1227,8 @@ def _safe_next(next_url: str) -> str:
 
 @router.get("/login")
 def login_form(request: Request, next: str = "/", conn: Session = Depends(get_db)):
-    return render(request, conn, "login.html", next=_safe_next(next))
+    ec = config.get_email_config()
+    return render(request, conn, "login.html", next=_safe_next(next), email_enabled=ec["enabled"])
 
 
 @router.post("/login")
@@ -1061,26 +1239,35 @@ def login(
     next: str = Form("/"),
     conn: Session = Depends(get_db),
 ):
+    ec = config.get_email_config()
     uname = username.strip()
     ratelimit.check_rate_limit("login", ratelimit.client_ip(request), limit=10, window_seconds=60)
     if uname:
         ratelimit.check_rate_limit("login_user", uname.lower()[:64], limit=15, window_seconds=300)
     if len(password) > MAX_PASSWORD_LEN:
         flash(request, "아이디 또는 비밀번호가 올바르지 않습니다.", "error")
-        return render(request, conn, "login.html", next=_safe_next(next), username=uname)
+        return render(request, conn, "login.html", next=_safe_next(next), username=uname, email_enabled=ec["enabled"])
     user_obj = conn.scalar(select(User).where(User.username == uname))
     if user_obj is None or not verify_password(password, user_obj.password_hash):
         flash(request, "아이디 또는 비밀번호가 올바르지 않습니다.", "error")
-        return render(request, conn, "login.html", next=_safe_next(next), username=uname)
+        return render(request, conn, "login.html", next=_safe_next(next), username=uname, email_enabled=ec["enabled"])
     if user_obj.login_banned:
         flash(request, "로그인이 제한된 계정입니다.", "error")
-        return render(request, conn, "login.html", status_code=403, next=_safe_next(next), username=uname)
+        return render(request, conn, "login.html", status_code=403, next=_safe_next(next), username=uname, email_enabled=ec["enabled"])
     pw_hash = user_obj.password_hash
     if needs_rehash(pw_hash):
         pw_hash = hash_password(password)
         with transaction(conn):
             user_obj.password_hash = pw_hash
     login_session(request, user_obj.id, pw_hash)
+    user_info = {
+        "email": user_obj.email or "",
+        "email_verified": int(user_obj.email_verified or 0),
+        "has_password": bool((pw_hash or "").strip()),
+    }
+    if user_needs_account_setup(user_info):
+        flash(request, "계속 이용하려면 이메일 및 비밀번호 설정(또는 인증)을 완료해 주세요.", "info")
+        return RedirectResponse("/settings/setup", status_code=303)
     return RedirectResponse(_safe_next(next), status_code=303)
 
 
@@ -1095,36 +1282,70 @@ def register_form(request: Request, conn: Session = Depends(get_db)):
     first = (conn.scalar(select(func.count(User.id))) or 0) == 0
     if not first and not config.get_site_config()["allow_register"]:
         raise HTTPException(403, "현재 회원가입이 비활성화되어 있습니다.")
-    return render(request, conn, "register.html", first=first)
+    ec = config.get_email_config()
+    email_required = bool(
+        not first and (ec["require_verification_on_signup"] or ec["require_account_setup"])
+    )
+    return render(
+        request,
+        conn,
+        "register.html",
+        first=first,
+        email_enabled=ec["enabled"],
+        email_required=email_required,
+    )
 
 
 @router.post("/register")
 def register(
     request: Request,
     username: str = Form(...),
+    email: str = Form(""),
     password: str = Form(...),
     password2: str = Form(...),
     conn: Session = Depends(get_db),
 ):
     ratelimit.check_rate_limit("register", ratelimit.client_ip(request), limit=10, window_seconds=3600)
     username = username.strip()
+    email_clean = email.strip().lower()[:120]
     first = (conn.scalar(select(func.count(User.id))) or 0) == 0
     if not first and not config.get_site_config()["allow_register"]:
         raise HTTPException(403, "현재 회원가입이 비활성화되어 있습니다.")
+    ec = config.get_email_config()
+    email_required = bool(
+        not first and (ec["require_verification_on_signup"] or ec["require_account_setup"])
+    )
     error = None
     if not USERNAME_RE.match(username):
         error = "아이디는 영문/숫자/밑줄 3~20자여야 합니다."
-    elif len(password) < MIN_PASSWORD_LEN:
+    elif email_required and not email_clean:
+        error = "이메일 주소를 입력해 주세요."
+    elif email_clean:
+        ok, email_err = config.is_email_allowed(email_clean)
+        if not ok:
+            error = email_err
+    if error is None and len(password) < MIN_PASSWORD_LEN:
         error = f"비밀번호는 {MIN_PASSWORD_LEN}자 이상이어야 합니다."
-    elif len(password) > MAX_PASSWORD_LEN:
+    elif error is None and len(password) > MAX_PASSWORD_LEN:
         error = f"비밀번호는 최대 {MAX_PASSWORD_LEN}자까지 입력할 수 있습니다."
-    elif password != password2:
+    elif error is None and password != password2:
         error = "비밀번호가 일치하지 않습니다."
-    elif conn.scalar(select(User.id).where(User.username == username)) is not None:
+    elif error is None and conn.scalar(select(User.id).where(User.username == username)) is not None:
         error = "이미 사용 중인 아이디입니다."
+    elif error is None and email_clean and conn.scalar(select(User.id).where(func.lower(User.email) == email_clean)) is not None:
+        error = "이미 사용 중인 이메일 주소입니다."
     if error:
         flash(request, error, "error")
-        return render(request, conn, "register.html", first=first, username=username)
+        return render(
+            request,
+            conn,
+            "register.html",
+            first=first,
+            username=username,
+            email=email_clean,
+            email_enabled=ec["enabled"],
+            email_required=email_required,
+        )
 
     pw_hash = hash_password(password)
     try:
@@ -1135,6 +1356,8 @@ def register(
             u = User(
                 username=username,
                 password_hash=pw_hash,
+                email=email_clean,
+                email_verified=0,
                 is_admin=1 if first else 0,
                 created_at=now(),
             )
@@ -1143,8 +1366,161 @@ def register(
             uid = u.id
     except IntegrityError:
         flash(request, "이미 사용 중인 아이디입니다.", "error")
-        return render(request, conn, "register.html", first=False, username=username)
+        return render(
+            request,
+            conn,
+            "register.html",
+            first=False,
+            username=username,
+            email=email_clean,
+            email_enabled=ec["enabled"],
+            email_required=email_required,
+        )
 
     login_session(request, uid, pw_hash)
+
+    if ec["enabled"] and email_clean:
+        try:
+            mailer.send_verification_email(request, conn, user_id=uid, username=username, email=email_clean)
+            flash(
+                request,
+                "가입을 환영합니다! 이메일로 인증 링크를 발송했습니다."
+                + (" 첫 번째 사용자이므로 관리자 권한이 부여되었습니다." if first else ""),
+                "success",
+            )
+        except mailer.EmailDeliveryError as exc:
+            flash(request, f"가입은 완료되었지만 인증 메일 발송에 실패했습니다: {exc}", "error")
+        if ec["require_verification_on_signup"] and not first:
+            return RedirectResponse("/settings/setup", status_code=303)
+        return RedirectResponse("/", status_code=303)
+
     flash(request, "가입을 환영합니다!" + (" 첫 번째 사용자이므로 관리자 권한이 부여되었습니다." if first else ""), "success")
     return RedirectResponse("/", status_code=303)
+
+
+@router.get("/verify-email")
+def verify_email(request: Request, token: str = "", conn: Session = Depends(get_db)):
+    tok = mailer.consume_email_token(conn, token, "verify_email")
+    if tok is None:
+        flash(request, "유효하지 않거나 만료된 인증 링크입니다.", "error")
+        return RedirectResponse("/", status_code=303)
+    with transaction(conn):
+        u = conn.get(User, tok.user_id)
+        if u is None:
+            flash(request, "사용자를 찾을 수 없습니다.", "error")
+            return RedirectResponse("/", status_code=303)
+        u.email = tok.email
+        u.email_verified = 1
+        u.email_verified_at = now()
+    flash(request, "이메일 인증이 완료되었습니다.", "success")
+    if current_user(request, conn) is not None:
+        return RedirectResponse("/", status_code=303)
+    return RedirectResponse("/login", status_code=303)
+
+
+@router.post("/verify-email/resend")
+def resend_verification_email(request: Request, next: str = "/settings/setup", conn: Session = Depends(get_db)):
+    me = require_user(request, conn)
+    target = _safe_next(next)
+    ratelimit.check_rate_limit("verify_email_ip", ratelimit.client_ip(request), limit=10, window_seconds=600)
+    ratelimit.check_rate_limit("verify_email", f"u:{me['id']}", limit=3, window_seconds=600)
+    u = conn.get(User, me["id"])
+    if u is None:
+        raise HTTPException(404, "사용자를 찾을 수 없습니다.")
+    email = (u.email or "").strip().lower()
+    if not email:
+        flash(request, "등록된 이메일 주소가 없습니다.", "error")
+        return RedirectResponse(target, status_code=303)
+    if u.email_verified:
+        flash(request, "이미 인증된 이메일 주소입니다.", "info")
+        return RedirectResponse(target, status_code=303)
+    try:
+        mailer.send_verification_email(request, conn, user_id=u.id, username=u.username, email=email)
+        flash(request, "인증 메일을 다시 발송했습니다. 메일함을 확인해 주세요.", "success")
+    except mailer.EmailDeliveryError as exc:
+        flash(request, f"인증 메일 발송에 실패했습니다: {exc}", "error")
+    return RedirectResponse(target, status_code=303)
+
+
+@router.get("/forgot-password")
+def forgot_password_form(request: Request, conn: Session = Depends(get_db)):
+    ec = config.get_email_config()
+    if not ec["enabled"]:
+        raise HTTPException(404, "이메일 기반 비밀번호 재설정이 비활성화되어 있습니다.")
+    return render(request, conn, "forgot_password.html")
+
+
+@router.post("/forgot-password")
+def forgot_password_submit(
+    request: Request,
+    identifier: str = Form(""),
+    conn: Session = Depends(get_db),
+):
+    ec = config.get_email_config()
+    if not ec["enabled"]:
+        raise HTTPException(404, "이메일 기반 비밀번호 재설정이 비활성화되어 있습니다.")
+    ratelimit.check_rate_limit("forgot_pw", ratelimit.client_ip(request), limit=5, window_seconds=600)
+    ident = identifier.strip()
+    if ident:
+        ratelimit.check_rate_limit("forgot_pw_id", ident.lower()[:120], limit=3, window_seconds=600)
+        u = conn.scalar(
+            select(User).where(
+                or_(User.username == ident, func.lower(User.email) == ident.lower())
+            )
+        )
+        if u is not None and (u.email or "").strip():
+            try:
+                mailer.send_password_reset_email(
+                    request, conn, user_id=u.id, username=u.username, email=u.email.strip().lower()
+                )
+            except mailer.EmailDeliveryError:
+                pass
+    flash(request, "입력하신 정보와 일치하는 계정이 있다면 비밀번호 재설정 메일을 발송했습니다.", "info")
+    return RedirectResponse("/login", status_code=303)
+
+
+@router.get("/reset-password")
+def reset_password_form(request: Request, token: str = "", conn: Session = Depends(get_db)):
+    tok = mailer.peek_email_token(conn, token, "reset_password")
+    if tok is None:
+        flash(request, "유효하지 않거나 만료된 비밀번호 재설정 링크입니다.", "error")
+        return RedirectResponse("/login", status_code=303)
+    return render(request, conn, "reset_password.html", token=token)
+
+
+@router.post("/reset-password")
+def reset_password_submit(
+    request: Request,
+    token: str = Form(""),
+    new_password: str = Form(""),
+    new_password2: str = Form(""),
+    conn: Session = Depends(get_db),
+):
+    ratelimit.check_rate_limit("reset_pw", ratelimit.client_ip(request), limit=10, window_seconds=600)
+    tok = mailer.peek_email_token(conn, token, "reset_password")
+    if tok is None:
+        flash(request, "유효하지 않거나 만료된 비밀번호 재설정 링크입니다.", "error")
+        return RedirectResponse("/login", status_code=303)
+    if len(new_password) < MIN_PASSWORD_LEN:
+        flash(request, f"비밀번호는 {MIN_PASSWORD_LEN}자 이상이어야 합니다.", "error")
+        return render(request, conn, "reset_password.html", token=token)
+    if len(new_password) > MAX_PASSWORD_LEN:
+        flash(request, f"비밀번호는 최대 {MAX_PASSWORD_LEN}자까지 입력할 수 있습니다.", "error")
+        return render(request, conn, "reset_password.html", token=token)
+    if new_password != new_password2:
+        flash(request, "비밀번호가 일치하지 않습니다.", "error")
+        return render(request, conn, "reset_password.html", token=token)
+
+    consumed = mailer.consume_email_token(conn, token, "reset_password")
+    if consumed is None:
+        flash(request, "유효하지 않거나 만료된 비밀번호 재설정 링크입니다.", "error")
+        return RedirectResponse("/login", status_code=303)
+    pw_hash = hash_password(new_password)
+    with transaction(conn):
+        u = conn.get(User, consumed.user_id)
+        if u is None:
+            flash(request, "사용자를 찾을 수 없습니다.", "error")
+            return RedirectResponse("/login", status_code=303)
+        u.password_hash = pw_hash
+    flash(request, "비밀번호가 재설정되었습니다. 새 비밀번호로 로그인해 주세요.", "success")
+    return RedirectResponse("/login", status_code=303)

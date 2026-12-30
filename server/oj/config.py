@@ -52,6 +52,40 @@ timezone = "Asia/Seoul"
 # 신규 회원가입 허용 여부 (false로 설정하면 기존 계정 로그인만 가능)
 allow = true
 
+[email]
+# Resend 호환 이메일 발송/인증 사용 여부 (true로 설정하면 활성화)
+enabled = false
+
+# Resend 호환 API 기본 URL (기본값: "https://api.resend.com")
+api_base_url = "https://api.resend.com"
+
+# API 키 (보안상 환경변수 OJ_RESEND_API_KEY 사용 권장)
+api_key = ""
+
+# 발신자 이메일 주소 (예: "OJOJ <noreply@example.com>")
+from_address = ""
+
+# 이메일 인증/재설정 링크에 사용할 사이트 기본 URL (예: "https://oj.example.com")
+public_base_url = ""
+
+# 회원가입 시 이메일 인증 필수 여부 (email.enabled = true일 때 적용)
+require_verification_on_signup = false
+
+# 이메일/비밀번호가 미설정(또는 미인증)인 유저 로그인 시 설정 페이지로 리다이렉트 여부
+require_account_setup = false
+
+# 허용할 이메일 도메인 목록 (비어 있으면 전체 허용, 예: ["school.ac.kr", "example.com"])
+allowed_domains = []
+
+# 허용할 특정 이메일 주소 목록 (예: ["admin@other.com"])
+allowed_addresses = []
+
+# 차단할 이메일 도메인 목록 (예: ["spam.example"])
+blocked_domains = []
+
+# 차단할 특정 이메일 주소 목록
+blocked_addresses = []
+
 # 언어별 시간/메모리 제한 보정 설정
 # 최종 시간 제한 = 문제 시간 제한 * time_factor + time_extra (초)
 # 최종 메모리 제한 = 문제 메모리 제한 * memory_factor + memory_extra (MB)
@@ -201,6 +235,7 @@ def get_site_config() -> dict:
 
     site = raw.get("site", {}) if isinstance(raw.get("site"), dict) else {}
     reg = raw.get("registration", {}) if isinstance(raw.get("registration"), dict) else {}
+    email_raw = raw.get("email", {}) if isinstance(raw.get("email"), dict) else {}
     langs_raw = raw.get("languages", {}) if isinstance(raw.get("languages"), dict) else {}
 
     lang_overrides: dict[str, dict[str, float]] = {}
@@ -227,6 +262,32 @@ def get_site_config() -> dict:
     if footer is None:
         footer = str(site.get("footer", footer_default))
 
+    email_cfg = {
+        "enabled": _env_bool("OJ_EMAIL_ENABLED", bool(email_raw.get("enabled", False))),
+        "api_base_url": (
+            os.environ.get("OJ_RESEND_API_BASE_URL")
+            or str(email_raw.get("api_base_url", "https://api.resend.com")).strip()
+            or "https://api.resend.com"
+        ).rstrip("/"),
+        "api_key": (os.environ.get("OJ_RESEND_API_KEY") or str(email_raw.get("api_key", "")).strip()),
+        "from_address": (os.environ.get("OJ_EMAIL_FROM") or str(email_raw.get("from_address", "")).strip()),
+        "public_base_url": (
+            os.environ.get("OJ_PUBLIC_BASE_URL") or str(email_raw.get("public_base_url", "")).strip()
+        ).rstrip("/"),
+        "require_verification_on_signup": _env_bool(
+            "OJ_REQUIRE_EMAIL_VERIFICATION",
+            bool(email_raw.get("require_verification_on_signup", False)),
+        ),
+        "require_account_setup": _env_bool(
+            "OJ_REQUIRE_ACCOUNT_SETUP",
+            bool(email_raw.get("require_account_setup", False)),
+        ),
+        "allowed_domains": _normalize_str_list(email_raw.get("allowed_domains")),
+        "allowed_addresses": _normalize_str_list(email_raw.get("allowed_addresses")),
+        "blocked_domains": _normalize_str_list(email_raw.get("blocked_domains")),
+        "blocked_addresses": _normalize_str_list(email_raw.get("blocked_addresses")),
+    }
+
     cfg = {
         "name": name,
         "description": os.environ.get("OJ_SITE_DESCRIPTION", str(site.get("description", "Self-hosted Online Judge"))),
@@ -236,10 +297,73 @@ def get_site_config() -> dict:
         "header_bg": _safe_color(os.environ.get("OJ_HEADER_BG", site.get("header_bg", "#1f2328")), "#1f2328"),
         "timezone": os.environ.get("OJ_TIMEZONE") or str(site.get("timezone", "")).strip() or os.environ.get("TZ") or "Asia/Seoul",
         "allow_register": _env_bool("OJ_ALLOW_REGISTER", bool(reg.get("allow", True))),
+        "email": email_cfg,
         "languages": lang_overrides,
     }
     _config_cache = (cfg_key, mtime, cfg)
     return cfg
+
+
+_EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+
+
+def _normalize_str_list(value: object) -> list[str]:
+    if not isinstance(value, list):
+        return []
+    out: list[str] = []
+    for item in value:
+        s = str(item or "").strip().lower()
+        if s and s not in out:
+            out.append(s)
+    return out
+
+
+def _domain_matches(domain: str, pattern: str) -> bool:
+    pat = pattern.strip().lower().lstrip("@")
+    if not pat:
+        return False
+    if pat.startswith("*."):
+        suffix = pat[1:]  # ".example.com"
+        return domain.endswith(suffix) and len(domain) > len(suffix)
+    return domain == pat
+
+
+def get_email_config() -> dict:
+    return get_site_config()["email"]
+
+
+def is_email_verification_required() -> bool:
+    ec = get_email_config()
+    return bool(ec["enabled"] and ec["require_verification_on_signup"])
+
+
+def is_account_setup_required() -> bool:
+    ec = get_email_config()
+    return bool(ec["require_account_setup"])
+
+
+def is_email_allowed(email: str) -> tuple[bool, str | None]:
+    """Validate email syntax and enforce email allow/block lists from config.toml."""
+    addr = (email or "").strip().lower()
+    if not addr:
+        return False, "이메일 주소를 입력해 주세요."
+    if len(addr) > 120 or not _EMAIL_RE.match(addr) or addr.count("@") != 1:
+        return False, "올바른 이메일 주소 형식이 아닙니다."
+    _, domain = addr.rsplit("@", 1)
+
+    ec = get_email_config()
+    if addr in ec["blocked_addresses"]:
+        return False, "사용이 제한된 이메일 주소입니다."
+    if any(_domain_matches(domain, pat) for pat in ec["blocked_domains"]):
+        return False, "사용이 제한된 이메일 도메인입니다."
+
+    allowed_domains = ec["allowed_domains"]
+    allowed_addresses = ec["allowed_addresses"]
+    if allowed_domains or allowed_addresses:
+        if addr in allowed_addresses or any(_domain_matches(domain, pat) for pat in allowed_domains):
+            return True, None
+        return False, "허용되지 않은 이메일 주소 또는 도메인입니다."
+    return True, None
 
 
 def get_tz() -> tzinfo:

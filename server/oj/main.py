@@ -15,7 +15,7 @@ from starlette.middleware.sessions import SessionMiddleware
 
 from . import config, db
 from .routes import admin, board, judgehost_api, sources, web
-from .security import AdminRequired, LoginRequired, get_csrf_token, safe_next_url
+from .security import AdminRequired, LoginRequired, current_user, get_csrf_token, safe_next_url, user_needs_account_setup
 from .templating import templates
 
 
@@ -49,6 +49,26 @@ _DEFAULT_CSP = (
     "form-action 'self'; "
     "frame-ancestors 'none'"
 )
+
+
+_SETUP_EXEMPT_PREFIXES = (
+    "/static/",
+    "/api/",
+    "/login",
+    "/logout",
+    "/register",
+    "/settings/setup",
+    "/settings/password",
+    "/verify-email",
+    "/forgot-password",
+    "/reset-password",
+)
+
+
+def _is_setup_exempt(path: str) -> bool:
+    if path == "/api" or path == "/favicon.ico":
+        return True
+    return any(path == p or path.startswith(p) for p in _SETUP_EXEMPT_PREFIXES)
 
 
 def _is_internal_client(request: Request) -> bool:
@@ -92,6 +112,21 @@ def create_app() -> FastAPI:
         is_api = path == "/api" or (path.startswith("/api/") and not (docs_enabled and path == "/api/docs"))
         if is_api and config.internal_api_only() and not _is_internal_client(request):
             return JSONResponse({"code": 403, "message": "Forbidden"}, status_code=403)
+
+        if (
+            request.method == "GET"
+            and config.is_account_setup_required()
+            and not _is_setup_exempt(path)
+            and "session" in request.scope
+            and request.session.get("uid")
+        ):
+            session = db.open_session()
+            try:
+                user = current_user(request, session)
+            finally:
+                session.close()
+            if user_needs_account_setup(user):
+                return RedirectResponse("/settings/setup", status_code=303)
 
         response = await call_next(request)
         response.headers.setdefault("X-Content-Type-Options", "nosniff")

@@ -10,6 +10,6 @@
     <label>비밀번호 <input type="password" name="password" required></label>
     <button class="btn btn-primary">로그인</button>
   </form>
-  <p class="muted">계정이 없나요? <a href="/register">회원가입</a></p>
+  <p class="muted">계정이 없나요? <a href="/register">회원가입</a>{% if email_enabled %} · <a href="/forgot-password">비밀번호 찾기</a>{% endif %}</p>
 </div>
 {% endblock %}

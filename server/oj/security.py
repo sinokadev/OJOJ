@@ -141,10 +141,29 @@ def current_user(request: Request, db: Session) -> dict | None:
         "id": user.id,
         "username": user.username,
         "is_admin": user.is_admin,
+        "email": user.email or "",
+        "email_verified": int(user.email_verified or 0),
+        "has_password": bool((user.password_hash or "").strip()),
         "submit_ban_until": user.submit_ban_until,
         "submit_banned": int(user.submit_banned or 0),
         "login_banned": int(user.login_banned or 0),
     }
+
+
+def user_needs_account_setup(user: dict | None) -> bool:
+    """Return True if the system option requires account setup and user is missing required fields."""
+    if not user:
+        return False
+    if not config.is_account_setup_required():
+        return False
+    if not user.get("has_password"):
+        return True
+    email = (user.get("email") or "").strip()
+    if not email:
+        return True
+    if config.is_email_verification_required() and not user.get("email_verified"):
+        return True
+    return False
 
 
 class LoginRequired(Exception):

@@ -1,0 +1,40 @@
+{% extends "base.html" %}
+{% block title %}계정 설정 - {{ site_name }}{% endblock %}
+{% block content %}
+<div class="auth-box">
+  <h1>계정 설정이 필요합니다</h1>
+  <div class="flash flash-info">
+    서비스를 계속 이용하려면 아래 항목을 설정해 주세요.
+    <ul style="margin: 6px 0 0 18px;">
+      {% if needs_email %}<li>이메일 주소 등록</li>{% endif %}
+      {% if needs_password %}<li>비밀번호 설정</li>{% endif %}
+      {% if needs_verify %}<li>이메일 인증 완료</li>{% endif %}
+    </ul>
+  </div>
+
+  <form method="post" action="/settings/setup">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <label>이메일
+      <input type="email" name="email" value="{{ profile.email }}" placeholder="you@example.com" maxlength="120" required autofocus>
+    </label>
+    {% if needs_password %}
+    <label>비밀번호 <input type="password" name="new_password" minlength="8" maxlength="256" required></label>
+    <label>비밀번호 확인 <input type="password" name="new_password2" minlength="8" maxlength="256" required></label>
+    {% endif %}
+    <button class="btn btn-primary" type="submit">{% if email_enabled and (needs_email or needs_verify) %}저장 및 인증 메일 발송{% else %}저장{% endif %}</button>
+  </form>
+
+  {% if email_enabled and profile.email and needs_verify %}
+  <form method="post" action="/verify-email/resend" style="margin-top: 12px;">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <input type="hidden" name="next" value="/settings/setup">
+    <button class="btn" type="submit">인증 메일 다시 보내기 ({{ profile.email }})</button>
+  </form>
+  {% endif %}
+
+  <form method="post" action="/logout" style="margin-top: 16px;">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <button class="btn small" type="submit">로그아웃</button>
+  </form>
+</div>
+{% endblock %}
