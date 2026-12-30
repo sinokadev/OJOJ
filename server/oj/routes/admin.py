@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import json
 import math
 import re
 import time
@@ -24,6 +25,78 @@ from ..templating import render
 router = APIRouter(prefix="/admin", dependencies=[Depends(verify_csrf)])
 
 PROBLEM_FIELDS = ("title", "source", "source_code", "author", "description", "input_spec", "output_spec", "hint", "note")
+STATEMENT_MARKDOWN_FIELDS = ("description", "input_spec", "output_spec", "hint", "note")
+_IMAGE_PLACEHOLDER_RE = re.compile(r"\{\{image:([^{}\s]+)\}\}")
+
+
+async def _parse_staged_images(form) -> tuple[list[tuple[str, str, bytes]], str | None]:
+    raw_uploads = [
+        item for item in form.getlist("statement_images")
+        if hasattr(item, "filename") and item.filename
+    ]
+    if not raw_uploads:
+        return [], None
+    if len(raw_uploads) > assets.MAX_STATEMENT_IMAGES:
+        return [], f"이미지는 한 번에 최대 {assets.MAX_STATEMENT_IMAGES}개까지 업로드할 수 있습니다."
+
+    keys_raw = str(form.get("statement_image_keys") or "").strip()
+    parsed_keys: list[str] = []
+    if keys_raw:
+        try:
+            loaded = json.loads(keys_raw)
+            if isinstance(loaded, list):
+                parsed_keys = [str(k).strip() for k in loaded]
+        except ValueError:
+            parsed_keys = []
+
+    staged: list[tuple[str, str, bytes]] = []
+    for idx, upload in enumerate(raw_uploads, start=1):
+        fname = Path(upload.filename).name.strip()
+        if not assets.is_image_filename(fname):
+            return [], f"지원하지 않는 이미지 형식입니다: {fname} (PNG, JPG, GIF, WebP, SVG만 가능)"
+        try:
+            data = await upload.read(assets.MAX_ASSET_BYTES + 1)
+        finally:
+            await upload.close()
+        if not data:
+            return [], f"비어 있는 이미지 파일은 업로드할 수 없습니다: {fname}"
+        if len(data) > assets.MAX_ASSET_BYTES:
+            return [], f"이미지 파일은 최대 {assets.MAX_ASSET_BYTES // (1024 * 1024)}MB 까지 업로드할 수 있습니다: {fname}"
+        key = parsed_keys[idx - 1] if (idx - 1 < len(parsed_keys) and parsed_keys[idx - 1]) else str(idx)
+        staged.append((key, fname, data))
+    return staged, None
+
+
+def _save_and_bind_statement_images(
+    problem_id: int,
+    values: dict,
+    staged_images: list[tuple[str, str, bytes]],
+) -> list[str]:
+    if not staged_images:
+        return []
+    url_by_key: dict[str, str] = {}
+    saved_names: list[str] = []
+    for idx, (key, fname, data) in enumerate(staged_images, start=1):
+        saved_name = assets.save_unique_image(problem_id, fname, data, fallback_stem=f"image_{idx}")
+        saved_names.append(saved_name)
+        url = f"/problems/{problem_id}/assets/{saved_name}"
+        url_by_key[key] = url
+        if fname and not any(ch.isspace() for ch in fname):
+            url_by_key.setdefault(fname, url)
+
+    for field in STATEMENT_MARKDOWN_FIELDS:
+        text = values.get(field) or ""
+        if "{{image:" in text:
+            values[field] = _IMAGE_PLACEHOLDER_RE.sub(
+                lambda m: url_by_key.get(m.group(1), m.group(0)),
+                text,
+            )
+    return saved_names
+
+
+def _existing_problem_images(problem: Problem) -> list[dict]:
+    exclude = {problem.statement_pdf} if problem.statement_pdf else set()
+    return assets.list_problem_images(problem.id, exclude=exclude)
 
 
 def _normalize_authors(raw: str) -> str:
@@ -163,6 +236,9 @@ async def _problem_form_values(form, existing: Problem | None = None) -> tuple[d
     values["is_public"] = 1 if form.get("is_public") else 0
     values["is_preparing"] = 1 if form.get("is_preparing") else 0
     values["no_extra_time"] = 1 if form.get("no_extra_time") else 0
+    values["time_limit_ms"] = existing.time_limit_ms if existing is not None else 1000
+    values["memory_limit_mb"] = existing.memory_limit_mb if existing is not None else 256
+    values["pass_limit"] = existing.pass_limit if existing is not None else 1
     allow_all_langs = bool(form.get("allow_all_languages"))
     selected_langs = [str(v).strip() for v in form.getlist("allowed_languages") if str(v).strip() in config.LANGUAGES]
     values["allowed_languages"] = None if (allow_all_langs or not selected_langs) else config.serialize_allowed_languages(selected_langs)
@@ -184,10 +260,16 @@ async def _problem_form_values(form, existing: Problem | None = None) -> tuple[d
     values["_pdf_upload_bytes"] = None
     values["_pdf_upload_name"] = ""
     values["_pdf_remove"] = bool(form.get("remove_statement_pdf"))
+    values["_staged_images"] = []
+    values["_remove_assets"] = [str(v).strip() for v in form.getlist("remove_assets") if str(v).strip()]
     if values["_pdf_remove"]:
         values["statement_pdf"] = ""
 
     error = None
+    staged_images, img_error = await _parse_staged_images(form)
+    if img_error:
+        return values, img_error
+    values["_staged_images"] = staged_images
     pdf_upload = form.get("statement_pdf_file")
     if pdf_upload is not None and hasattr(pdf_upload, "filename") and pdf_upload.filename:
         raw_pdf = await pdf_upload.read(assets.MAX_ASSET_BYTES + 1)
@@ -509,6 +591,7 @@ def new_problem_form(request: Request, conn: Session = Depends(get_db)):
         next_id=next_problem_id(conn),
         usernames=_all_usernames(conn),
         source_groups=src_svc.list_flat_groups(conn),
+        existing_images=[],
     )
 
 
@@ -518,46 +601,54 @@ async def create_problem(request: Request, conn: Session = Depends(get_db)):
     form = await request.form()
     values, error = await _problem_form_values(form)
     pid_raw = (form.get("id") or "").strip()
-    with transaction(conn):
-        pid = int(pid_raw) if pid_raw.isdigit() else next_problem_id(conn)
-        if not error and conn.get(Problem, pid) is not None:
-            error = f"{pid}번 문제가 이미 존재합니다."
-        if not error:
-            if values["_pdf_upload_bytes"] is not None:
-                values["statement_pdf"] = assets.save_asset(pid, values["_pdf_upload_name"], values["_pdf_upload_bytes"])
-            ts = now()
-            conn.add(
-                Problem(
-                    id=pid,
-                    title=values["title"],
-                    source=values["source"],
-                    source_code=values["source_code"],
-                    source_group_id=values["source_group_id"],
-                    author=values["author"],
-                    description=values["description"],
-                    input_spec=values["input_spec"],
-                    output_spec=values["output_spec"],
-                    hint=values["hint"],
-                    note=values["note"],
-                    time_limit_ms=values["time_limit_ms"],
-                    memory_limit_mb=values["memory_limit_mb"],
-                    is_public=values["is_public"],
-                    is_preparing=values["is_preparing"],
-                    category=values["category"],
-                    is_special_judge=values["is_special_judge"],
-                    is_interactive=values["is_interactive"],
-                    pass_limit=values["pass_limit"],
-                    no_extra_time=values["no_extra_time"],
-                    validator_lang=values["validator_lang"],
-                    validator_code=values["validator_code"],
-                    validator_filename=values["validator_filename"],
-                    statement_pdf=values["statement_pdf"],
-                    prefer_pdf=values["prefer_pdf"],
-                    allowed_languages=values["allowed_languages"],
-                    created_at=ts,
-                    updated_at=ts,
+    saved_pid: int | None = None
+    try:
+        with transaction(conn):
+            pid = int(pid_raw) if pid_raw.isdigit() else next_problem_id(conn)
+            if not error and conn.get(Problem, pid) is not None:
+                error = f"{pid}번 문제가 이미 존재합니다."
+            if not error:
+                saved_pid = pid
+                if values["_pdf_upload_bytes"] is not None:
+                    values["statement_pdf"] = assets.save_asset(pid, values["_pdf_upload_name"], values["_pdf_upload_bytes"])
+                _save_and_bind_statement_images(pid, values, values["_staged_images"])
+                ts = now()
+                conn.add(
+                    Problem(
+                        id=pid,
+                        title=values["title"],
+                        source=values["source"],
+                        source_code=values["source_code"],
+                        source_group_id=values["source_group_id"],
+                        author=values["author"],
+                        description=values["description"],
+                        input_spec=values["input_spec"],
+                        output_spec=values["output_spec"],
+                        hint=values["hint"],
+                        note=values["note"],
+                        time_limit_ms=values["time_limit_ms"],
+                        memory_limit_mb=values["memory_limit_mb"],
+                        is_public=values["is_public"],
+                        is_preparing=values["is_preparing"],
+                        category=values["category"],
+                        is_special_judge=values["is_special_judge"],
+                        is_interactive=values["is_interactive"],
+                        pass_limit=values["pass_limit"],
+                        no_extra_time=values["no_extra_time"],
+                        validator_lang=values["validator_lang"],
+                        validator_code=values["validator_code"],
+                        validator_filename=values["validator_filename"],
+                        statement_pdf=values["statement_pdf"],
+                        prefer_pdf=values["prefer_pdf"],
+                        allowed_languages=values["allowed_languages"],
+                        created_at=ts,
+                        updated_at=ts,
+                    )
                 )
-            )
+    except Exception:
+        if saved_pid is not None:
+            assets.delete_problem_assets(saved_pid)
+        raise
     if error:
         flash(request, error, "error")
         values["id"] = pid_raw
@@ -571,6 +662,7 @@ async def create_problem(request: Request, conn: Session = Depends(get_db)):
             next_id=next_problem_id(conn),
             usernames=_all_usernames(conn),
             source_groups=src_svc.list_flat_groups(conn),
+            existing_images=[],
         )
     flash(request, f"{pid}번 문제가 등록되었습니다. 테스트케이스를 추가해 주세요.", "success")
     return RedirectResponse(f"/admin/problems/{pid}/testcases", status_code=303)
@@ -589,6 +681,7 @@ def edit_problem_form(request: Request, problem_id: int, conn: Session = Depends
         allowed_lang_ids=config.parse_allowed_languages(p.allowed_languages) or [],
         usernames=_all_usernames(conn),
         source_groups=src_svc.list_flat_groups(conn),
+        existing_images=_existing_problem_images(p),
     )
 
 
@@ -610,6 +703,7 @@ async def edit_problem(request: Request, problem_id: int, conn: Session = Depend
             allowed_lang_ids=config.parse_allowed_languages(values["allowed_languages"]) or [],
             usernames=_all_usernames(conn),
             source_groups=src_svc.list_flat_groups(conn),
+            existing_images=_existing_problem_images(existing),
         )
     old_pdf = existing.statement_pdf or ""
     if values["_pdf_upload_bytes"] is not None:
@@ -625,6 +719,13 @@ async def edit_problem(request: Request, problem_id: int, conn: Session = Depend
             old_path.unlink(missing_ok=True)
         values["statement_pdf"] = ""
         values["prefer_pdf"] = 0
+
+    current_pdf = values["statement_pdf"] or ""
+    for fname in values["_remove_assets"]:
+        if fname != current_pdf and assets.is_image_filename(fname):
+            assets.delete_asset(problem_id, fname)
+
+    _save_and_bind_statement_images(problem_id, values, values["_staged_images"])
 
     with transaction(conn):
         existing.title = values["title"]

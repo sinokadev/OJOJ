@@ -480,4 +480,286 @@ document.addEventListener("DOMContentLoaded", () => {
     });
     wrap.appendChild(btn);
   });
+
+  // 11. Staged statement image uploader with placeholders on admin problem form
+  const imgUploader = document.querySelector("[data-img-uploader]");
+  if (imgUploader) {
+    const form = imgUploader.closest("form");
+    const picker = imgUploader.querySelector("[data-img-picker]");
+    const dropzone = imgUploader.querySelector("[data-img-dropzone]");
+    const submitInput = imgUploader.querySelector("[data-img-submit-input]");
+    const keysInput = imgUploader.querySelector("[data-img-keys]");
+    const errorEl = imgUploader.querySelector("[data-img-error]");
+    const stagedWrap = imgUploader.querySelector("[data-img-staged-wrap]");
+    const stagedCountEl = imgUploader.querySelector("[data-img-staged-count]");
+    const stagedListEl = imgUploader.querySelector("[data-img-staged-list]");
+    const textareas = Array.from(document.querySelectorAll("[data-statement-textarea]"));
+
+    const ALLOWED_EXTS = new Set([".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg"]);
+    const MAX_BYTES = 20 * 1024 * 1024;
+    const MAX_COUNT = 50;
+
+    let activeTextarea = textareas[0] || null;
+    let nextSeq = 1;
+    /** @type {Array<{key: string, file: File, url: string}>} */
+    const staged = [];
+
+    textareas.forEach((ta) => {
+      ta.addEventListener("focus", () => {
+        activeTextarea = ta;
+      });
+    });
+
+    const showError = (msg) => {
+      if (!errorEl) return;
+      if (!msg) {
+        errorEl.textContent = "";
+        errorEl.classList.add("hidden");
+        return;
+      }
+      errorEl.textContent = msg;
+      errorEl.classList.remove("hidden");
+    };
+
+    const formatSize = (bytes) => {
+      if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+      return `${(bytes / 1024).toFixed(1)} KB`;
+    };
+
+    const safeAlt = (name) => String(name || "image").replace(/[\[\]\r\n]+/g, "").trim() || "image";
+
+    const getExt = (name) => {
+      const idx = String(name || "").lastIndexOf(".");
+      return idx >= 0 ? name.slice(idx).toLowerCase() : "";
+    };
+
+    const insertAtCursor = (ta, snippet) => {
+      const target = ta || activeTextarea || textareas[0];
+      if (!target) return;
+      const start = typeof target.selectionStart === "number" ? target.selectionStart : target.value.length;
+      const end = typeof target.selectionEnd === "number" ? target.selectionEnd : target.value.length;
+      target.value = target.value.slice(0, start) + snippet + target.value.slice(end);
+      const pos = start + snippet.length;
+      target.focus();
+      target.setSelectionRange(pos, pos);
+      target.dispatchEvent(new Event("input", { bubbles: true }));
+    };
+
+    const syncSubmitInputs = () => {
+      if (submitInput && typeof DataTransfer !== "undefined") {
+        const dt = new DataTransfer();
+        staged.forEach((item) => dt.items.add(item.file));
+        submitInput.files = dt.files;
+      }
+      if (keysInput) {
+        keysInput.value = JSON.stringify(staged.map((item) => item.key));
+      }
+    };
+
+    const renderStaged = () => {
+      if (!stagedListEl || !stagedWrap) return;
+      stagedListEl.innerHTML = "";
+      if (stagedCountEl) stagedCountEl.textContent = String(staged.length);
+      stagedWrap.classList.toggle("hidden", staged.length === 0);
+
+      staged.forEach((item) => {
+        const placeholder = `{{image:${item.key}}}`;
+        const mdSnippet = `![${safeAlt(item.file.name)}](${placeholder})`;
+
+        const row = document.createElement("div");
+        row.className = "img-asset-item img-asset-staged";
+
+        const thumb = document.createElement("img");
+        thumb.src = item.url;
+        thumb.alt = item.file.name;
+        thumb.className = "img-asset-thumb";
+        row.appendChild(thumb);
+
+        const meta = document.createElement("div");
+        meta.className = "img-asset-meta";
+
+        const nameLine = document.createElement("div");
+        nameLine.className = "img-asset-name";
+        const badge = document.createElement("span");
+        badge.className = "img-badge-staged";
+        badge.textContent = "예약됨";
+        nameLine.appendChild(badge);
+        nameLine.appendChild(document.createTextNode(` ${item.file.name} `));
+        const sizeSpan = document.createElement("span");
+        sizeSpan.className = "muted small";
+        sizeSpan.textContent = `(${formatSize(item.file.size)})`;
+        nameLine.appendChild(sizeSpan);
+        meta.appendChild(nameLine);
+
+        const phLine = document.createElement("div");
+        phLine.className = "img-asset-placeholder";
+        const code = document.createElement("code");
+        code.textContent = placeholder;
+        phLine.appendChild(code);
+        meta.appendChild(phLine);
+        row.appendChild(meta);
+
+        const actions = document.createElement("div");
+        actions.className = "img-asset-actions";
+
+        const insertBtn = document.createElement("button");
+        insertBtn.type = "button";
+        insertBtn.className = "btn small";
+        insertBtn.textContent = "지문에 삽입";
+        insertBtn.addEventListener("click", () => {
+          insertAtCursor(activeTextarea, mdSnippet);
+        });
+        actions.appendChild(insertBtn);
+
+        const copyBtn = document.createElement("button");
+        copyBtn.type = "button";
+        copyBtn.className = "btn small";
+        copyBtn.textContent = "복사";
+        copyBtn.addEventListener("click", async () => {
+          try {
+            await navigator.clipboard.writeText(mdSnippet);
+            const orig = copyBtn.textContent;
+            copyBtn.textContent = "복사됨";
+            setTimeout(() => (copyBtn.textContent = orig), 1200);
+          } catch {
+            // Clipboard API may be unavailable on non-HTTPS origins
+          }
+        });
+        actions.appendChild(copyBtn);
+
+        const removeBtn = document.createElement("button");
+        removeBtn.type = "button";
+        removeBtn.className = "btn small";
+        removeBtn.textContent = "예약 취소";
+        removeBtn.addEventListener("click", () => {
+          const idx = staged.findIndex((s) => s.key === item.key);
+          if (idx >= 0) {
+            URL.revokeObjectURL(staged[idx].url);
+            staged.splice(idx, 1);
+            syncSubmitInputs();
+            renderStaged();
+          }
+        });
+        actions.appendChild(removeBtn);
+
+        row.appendChild(actions);
+        stagedListEl.appendChild(row);
+      });
+    };
+
+    const addFiles = (fileList, autoInsertTarget = null) => {
+      showError("");
+      const errors = [];
+      const added = [];
+      for (const rawFile of Array.from(fileList || [])) {
+        if (staged.length >= MAX_COUNT) {
+          errors.push(`이미지는 한 번에 최대 ${MAX_COUNT}개까지 예약할 수 있습니다.`);
+          break;
+        }
+        let file = rawFile;
+        let ext = getExt(file.name);
+        if (!ext && file.type && file.type.startsWith("image/")) {
+          const mimeMap = {
+            "image/png": ".png",
+            "image/jpeg": ".jpg",
+            "image/gif": ".gif",
+            "image/webp": ".webp",
+            "image/svg+xml": ".svg",
+          };
+          const inferred = mimeMap[file.type.toLowerCase()];
+          if (inferred) {
+            ext = inferred;
+            file = new File([file], `pasted_${nextSeq}${inferred}`, { type: file.type });
+          }
+        }
+        if (!ALLOWED_EXTS.has(ext)) {
+          errors.push(`지원하지 않는 형식입니다: ${file.name || "(이름 없음)"}`);
+          continue;
+        }
+        if (file.size <= 0) {
+          errors.push(`비어 있는 파일입니다: ${file.name}`);
+          continue;
+        }
+        if (file.size > MAX_BYTES) {
+          errors.push(`파일 크기가 20MB를 초과합니다: ${file.name}`);
+          continue;
+        }
+        const key = String(nextSeq++);
+        const entry = { key, file, url: URL.createObjectURL(file) };
+        staged.push(entry);
+        added.push(entry);
+      }
+      if (errors.length) {
+        showError(errors.join(" / "));
+      }
+      if (added.length) {
+        syncSubmitInputs();
+        renderStaged();
+        if (autoInsertTarget) {
+          const snippets = added
+            .map((entry) => `![${safeAlt(entry.file.name)}]({{image:${entry.key}}})`)
+            .join("\n");
+          insertAtCursor(autoInsertTarget, snippets);
+        }
+      }
+    };
+
+    if (picker) {
+      picker.addEventListener("change", () => {
+        if (picker.files && picker.files.length) {
+          addFiles(picker.files);
+          picker.value = "";
+        }
+      });
+    }
+
+    if (dropzone) {
+      dropzone.addEventListener("dragover", (e) => {
+        e.preventDefault();
+        dropzone.classList.add("is-dragover");
+      });
+      dropzone.addEventListener("dragleave", () => {
+        dropzone.classList.remove("is-dragover");
+      });
+      dropzone.addEventListener("drop", (e) => {
+        e.preventDefault();
+        dropzone.classList.remove("is-dragover");
+        if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length) {
+          addFiles(e.dataTransfer.files);
+        }
+      });
+    }
+
+    // Paste images directly into any statement textarea to stage & insert placeholder
+    textareas.forEach((ta) => {
+      ta.addEventListener("paste", (e) => {
+        const items = e.clipboardData && e.clipboardData.items ? Array.from(e.clipboardData.items) : [];
+        const imgFiles = items
+          .filter((it) => it.kind === "file" && it.type.startsWith("image/"))
+          .map((it) => it.getAsFile())
+          .filter(Boolean);
+        if (!imgFiles.length) return;
+        e.preventDefault();
+        activeTextarea = ta;
+        addFiles(imgFiles, ta);
+      });
+    });
+
+    // Insert existing problem images into the active statement textarea
+    imgUploader.querySelectorAll("[data-img-insert-md]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        insertAtCursor(activeTextarea, btn.dataset.imgInsertMd || "");
+      });
+    });
+
+    if (form) {
+      form.addEventListener("submit", () => {
+        syncSubmitInputs();
+      });
+    }
+
+    window.addEventListener("beforeunload", () => {
+      staged.forEach((item) => URL.revokeObjectURL(item.url));
+    });
+  }
 });

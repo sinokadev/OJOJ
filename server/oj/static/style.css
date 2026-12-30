@@ -612,6 +612,106 @@ textarea:focus {
 }
 .spj-box p { margin: 0; }
 
+/* Statement image staged uploader */
+.img-dropzone {
+  padding: var(--sp-3);
+  border: 1px dashed var(--border);
+  border-radius: var(--radius-md);
+  background: var(--bg);
+  transition: border-color 0.12s ease, background-color 0.12s ease;
+}
+.img-dropzone.is-dragover {
+  border-color: var(--primary);
+  background: #eef5ff;
+}
+.img-uploader-error {
+  margin-top: var(--sp-2);
+  padding: var(--sp-2) var(--sp-3);
+  border: 1px solid #ff818266;
+  border-radius: var(--radius-md);
+  background: #ffebe9;
+  color: var(--danger);
+  font-size: 13px;
+}
+.img-asset-section {
+  margin-top: var(--sp-3);
+  padding-top: var(--sp-3);
+  border-top: 1px solid var(--border-subtle);
+}
+.img-asset-section-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  flex-wrap: wrap;
+  margin-bottom: var(--sp-2);
+  font-size: 13px;
+}
+.img-asset-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+}
+.img-asset-item {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  padding: var(--sp-2) var(--sp-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--bg);
+  flex-wrap: wrap;
+}
+.img-asset-staged {
+  border-style: dashed;
+  border-color: var(--primary);
+  background: #f8fbff;
+}
+.img-asset-thumb-link {
+  display: flex;
+  flex-shrink: 0;
+}
+.img-asset-thumb {
+  width: 56px;
+  height: 56px;
+  object-fit: contain;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  flex-shrink: 0;
+}
+.img-asset-meta {
+  flex: 1;
+  min-width: 180px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.img-asset-name {
+  font-size: 13px;
+  font-weight: 500;
+  word-break: break-all;
+}
+.img-asset-placeholder {
+  font-size: 12px;
+}
+.img-asset-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  flex-wrap: wrap;
+}
+.img-badge-staged {
+  display: inline-block;
+  padding: 1px 6px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--primary);
+  background: #e7f1ff;
+  border: 1px solid #b6d4fe;
+  border-radius: var(--radius-sm);
+}
+
 .result { font-weight: 700; }
 .result-pending { color: var(--muted); }
 .result-ac { color: var(--ac); }

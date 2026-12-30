@@ -156,12 +156,69 @@
     </p>
   </fieldset>
 
+  <fieldset class="spj-fieldset" data-img-uploader>
+    <legend>지문 이미지 (선택)</legend>
+    <div class="img-dropzone" data-img-dropzone>
+      <div class="row" style="align-items:center">
+        <label style="margin:0">이미지 추가 <span class="muted small">(.png, .jpg, .gif, .webp, .svg · 최대 20MB · 여러 개 선택 가능)</span>
+          <input type="file" accept=".png,.jpg,.jpeg,.gif,.webp,.svg,image/png,image/jpeg,image/gif,image/webp,image/svg+xml" multiple data-img-picker>
+        </label>
+      </div>
+      <p class="muted small" style="margin:6px 0 0">
+        이미지를 선택하거나 이 영역으로 끌어다 놓으세요(또는 아래 지문 입력란에 직접 붙여넣기).
+        추가한 이미지는 즉시 업로드되지 않고 <strong>예약</strong> 상태로 대기하며, 지문에 <code>{% raw %}{{image:번호}}{% endraw %}</code> 플레이스홀더로 삽입해 두면 아래 <strong>{% if is_new %}등록{% else %}저장{% endif %}</strong> 버튼을 누를 때 업로드되면서 실제 이미지 주소로 자동 치환됩니다.
+      </p>
+    </div>
+    <input type="file" name="statement_images" multiple hidden data-img-submit-input>
+    <input type="hidden" name="statement_image_keys" value="[]" data-img-keys>
+    <div class="img-uploader-error hidden" data-img-error></div>
+
+    <div class="img-asset-section hidden" data-img-staged-wrap>
+      <div class="img-asset-section-head">
+        <strong>업로드 예약된 이미지 (<span data-img-staged-count>0</span>개)</strong>
+        <span class="muted small">{% if is_new %}문제 등록{% else %}저장{% endif %} 시 함께 업로드됩니다.</span>
+      </div>
+      <div class="img-asset-list" data-img-staged-list></div>
+    </div>
+
+    {% if existing_images %}
+    <div class="img-asset-section">
+      <div class="img-asset-section-head">
+        <strong>등록된 이미지 ({{ existing_images | length }}개)</strong>
+        <span class="muted small">삭제를 체크하면 저장 시 함께 제거됩니다.</span>
+      </div>
+      <div class="img-asset-list">
+        {% for img in existing_images %}
+        <div class="img-asset-item">
+          <a href="{{ img.url }}" target="_blank" rel="noopener" class="img-asset-thumb-link">
+            <img src="{{ img.url }}" alt="{{ img.name }}" class="img-asset-thumb" loading="lazy">
+          </a>
+          <div class="img-asset-meta">
+            <div class="img-asset-name">
+              <a href="{{ img.url }}" target="_blank" rel="noopener">{{ img.name }}</a>
+              <span class="muted small">({{ '%.1f' | format(img.size / 1024) }} KB)</span>
+            </div>
+            <div class="img-asset-placeholder"><code>{{ img.url }}</code></div>
+          </div>
+          <div class="img-asset-actions">
+            <button type="button" class="btn small" data-img-insert-md="![{{ img.name }}]({{ img.url }})">지문에 삽입</button>
+            <label class="check small" style="height:auto">
+              <input type="checkbox" name="remove_assets" value="{{ img.name }}"> 삭제
+            </label>
+          </div>
+        </div>
+        {% endfor %}
+      </div>
+    </div>
+    {% endif %}
+  </fieldset>
+
   <p class="muted small">본문은 Markdown 으로 작성하며 <code>$...$</code>, <code>$$...$$</code> 로 KaTeX 수식을 쓸 수 있습니다. 예제 입출력은 테스트케이스 화면에서 "예제"로 지정한 케이스가 표시됩니다.</p>
-  <label>문제 <textarea name="description" rows="10">{{ p.description }}</textarea></label>
-  <label>입력 <textarea name="input_spec" rows="5">{{ p.input_spec }}</textarea></label>
-  <label>출력 <textarea name="output_spec" rows="5">{{ p.output_spec }}</textarea></label>
-  <label>힌트 <textarea name="hint" rows="5">{{ p.hint }}</textarea></label>
-  <label>노트 <span class="muted small">(선택 · PDF 지문 보기와 마크다운 보기 모두에 표시)</span><textarea name="note" rows="5">{{ p.note or '' }}</textarea></label>
+  <label>문제 <textarea name="description" rows="10" data-statement-textarea>{{ p.description }}</textarea></label>
+  <label>입력 <textarea name="input_spec" rows="5" data-statement-textarea>{{ p.input_spec }}</textarea></label>
+  <label>출력 <textarea name="output_spec" rows="5" data-statement-textarea>{{ p.output_spec }}</textarea></label>
+  <label>힌트 <textarea name="hint" rows="5" data-statement-textarea>{{ p.hint }}</textarea></label>
+  <label>노트 <span class="muted small">(선택 · PDF 지문 보기와 마크다운 보기 모두에 표시)</span><textarea name="note" rows="5" data-statement-textarea>{{ p.note or '' }}</textarea></label>
   <button class="btn btn-primary" data-loading-text="{% if is_new %}등록 중...{% else %}저장 중...{% endif %}">{% if is_new %}등록{% else %}저장{% endif %}</button>
 </form>
 
