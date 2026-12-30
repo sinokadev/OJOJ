@@ -1,0 +1,26 @@
+{% if email_enabled %}
+  {% if admin_email_verified %}
+  <div class="flash flash-success" style="margin-bottom: 12px;">
+    관리자 이메일 인증 완료 (약 {{ admin_verify_remaining_min }}분 남음) — 계정 삭제, 권한 변경, 처벌(제한) 작업을 진행할 수 있습니다.
+  </div>
+  {% else %}
+  <div class="flash flash-info" style="margin-bottom: 12px; display:flex; flex-wrap:wrap; gap:10px; align-items:center; justify-content:space-between;">
+    <span>
+      <strong>관리자 추가 인증 필요:</strong> 계정 삭제·권한 변경·제한 작업을 진행하려면 관리자 이메일({{ admin_email or '미등록' }})로 발송된 6자리 코드를 입력해 주세요.
+    </span>
+    <span style="display:inline-flex; flex-wrap:wrap; gap:6px; align-items:center;">
+      <form method="post" action="/admin/security/send-code" class="inline">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <input type="hidden" name="next" value="{{ verify_next }}">
+        <button class="btn small" type="submit">인증 코드 발송</button>
+      </form>
+      <form method="post" action="/admin/security/verify-code" class="inline" style="display:inline-flex; gap:4px; align-items:center;">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <input type="hidden" name="next" value="{{ verify_next }}">
+        <input type="text" name="code" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" placeholder="6자리 코드" style="width:96px; height:28px; padding:0 6px; font-size:12px;" required>
+        <button class="btn btn-primary small" type="submit">인증 확인</button>
+      </form>
+    </span>
+  </div>
+  {% endif %}
+{% endif %}

@@ -455,4 +455,29 @@ document.addEventListener("DOMContentLoaded", () => {
     bulkActionSel.addEventListener("change", syncBulkAction);
     syncBulkAction();
   }
+
+  // 10. Password visibility toggle button for all password inputs
+  document.querySelectorAll("input[type='password']").forEach((input) => {
+    if (input.dataset.pwToggleInit === "1") return;
+    input.dataset.pwToggleInit = "1";
+    const wrap = document.createElement("span");
+    wrap.className = "pw-field";
+    input.parentNode.insertBefore(wrap, input);
+    wrap.appendChild(input);
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "pw-toggle";
+    btn.textContent = "보기";
+    btn.setAttribute("aria-label", "비밀번호 보기");
+    btn.setAttribute("aria-pressed", "false");
+    btn.addEventListener("click", () => {
+      const show = input.type === "password";
+      input.type = show ? "text" : "password";
+      btn.textContent = show ? "숨기기" : "보기";
+      btn.setAttribute("aria-label", show ? "비밀번호 숨기기" : "비밀번호 보기");
+      btn.setAttribute("aria-pressed", show ? "true" : "false");
+      input.focus();
+    });
+    wrap.appendChild(btn);
+  });
 });

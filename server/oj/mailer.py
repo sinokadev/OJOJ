@@ -24,6 +24,7 @@ log = logging.getLogger("oj.mailer")
 
 VERIFY_TOKEN_TTL_MINUTES = 60
 RESET_TOKEN_TTL_MINUTES = 30
+ADMIN_CODE_TTL_MINUTES = 10
 _ISO_UTC_FMT = "%Y-%m-%d %H:%M:%S"
 
 
@@ -255,3 +256,85 @@ def send_password_reset_email(request: Request, conn: Session, *, user_id: int, 
         f'<p style="color:#666;font-size:12px;">본인이 요청하지 않은 경우 이 메일을 무시하셔도 됩니다.</p>'
     )
     send_resend_email(to=email.strip().lower(), subject=subject, text_body=text_body, html_body=html_body)
+
+
+def create_admin_action_code(conn: Session, *, user_id: int, email: str) -> str:
+    """Create a 6-digit one-time verification code for sensitive admin actions."""
+    code = f"{secrets.randbelow(1_000_000):06d}"
+    token_hash = hash_token(f"admin:{user_id}:{code}")
+    ts_utc = _utc_now()
+    expires_at = _fmt_utc(ts_utc + timedelta(minutes=ADMIN_CODE_TTL_MINUTES))
+    created_at = now()
+    with transaction(conn):
+        conn.execute(
+            update(EmailToken)
+            .where(
+                EmailToken.user_id == user_id,
+                EmailToken.purpose == "admin_action",
+                EmailToken.used_at.is_(None),
+            )
+            .values(used_at=created_at)
+        )
+        conn.add(
+            EmailToken(
+                user_id=user_id,
+                email=email.strip().lower(),
+                purpose="admin_action",
+                token_hash=token_hash,
+                expires_at=expires_at,
+                used_at=None,
+                created_at=created_at,
+            )
+        )
+    return code
+
+
+def verify_admin_action_code(conn: Session, *, user_id: int, code: str) -> bool:
+    """Atomically verify and consume a 6-digit admin action code."""
+    cleaned = "".join(ch for ch in (code or "") if ch.isdigit())
+    if len(cleaned) != 6:
+        return False
+    th = hash_token(f"admin:{user_id}:{cleaned}")
+    with transaction(conn):
+        row = conn.scalar(
+            select(EmailToken).where(
+                EmailToken.user_id == user_id,
+                EmailToken.purpose == "admin_action",
+                EmailToken.token_hash == th,
+                EmailToken.used_at.is_(None),
+            )
+        )
+        if row is None:
+            return False
+        exp = _parse_utc(row.expires_at)
+        if exp is None or exp < _utc_now():
+            return False
+        row.used_at = now()
+        conn.flush()
+        return True
+
+
+def send_admin_verification_code(conn: Session, *, user_id: int, username: str, email: str) -> str:
+    code = create_admin_action_code(conn, user_id=user_id, email=email)
+    site_name = config.get_site_config()["name"]
+    subject = f"[{site_name}] 관리자 작업 인증 코드: {code}"
+    text_body = (
+        f"안녕하세요, {username}님.\n\n"
+        f"관리자 페이지에서 계정 삭제 또는 제한 작업을 진행하기 위한 인증 코드입니다 "
+        f"({ADMIN_CODE_TTL_MINUTES}분간 유효):\n\n"
+        f"    {code}\n\n"
+        f"본인이 요청하지 않은 경우 즉시 관리자 비밀번호를 변경해 주세요.\n"
+    )
+    esc_site = html.escape(site_name)
+    esc_user = html.escape(username)
+    html_body = (
+        f"<p>안녕하세요, <strong>{esc_user}</strong>님.</p>"
+        f"<p><strong>{esc_site}</strong> 관리자 페이지에서 계정 삭제 또는 제한 작업을 진행하기 위한 "
+        f"인증 코드입니다 ({ADMIN_CODE_TTL_MINUTES}분간 유효).</p>"
+        f'<p style="font-size:24px;font-weight:bold;letter-spacing:4px;padding:12px 16px;'
+        f'background:#f6f8fa;border-radius:6px;display:inline-block;">{code}</p>'
+        f'<p style="color:#666;font-size:12px;">본인이 요청하지 않은 경우 즉시 관리자 비밀번호를 변경해 주세요.</p>'
+    )
+    send_resend_email(to=email.strip().lower(), subject=subject, text_body=text_body, html_body=html_body)
+    return code
+

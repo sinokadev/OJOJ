@@ -5,6 +5,7 @@ from __future__ import annotations
 import io
 import math
 import re
+import time
 import zipfile
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -14,10 +15,10 @@ from fastapi.responses import JSONResponse, RedirectResponse, Response
 from sqlalchemy import case, distinct, func, select
 from sqlalchemy.orm import Session
 
-from .. import assets, config, judging, problem_package, sources as src_svc, testcases
+from .. import assets, config, judging, mailer, problem_package, ratelimit, sources as src_svc, testcases
 from ..db import get_db, next_problem_id, now, transaction
 from ..models import Judgehost, Problem, Submission, Testcase, User
-from ..security import flash, require_admin, verify_csrf
+from ..security import flash, require_admin, safe_next_url, verify_csrf
 from ..templating import render
 
 router = APIRouter(prefix="/admin", dependencies=[Depends(verify_csrf)])
@@ -976,23 +977,98 @@ def _load_users_with_restrictions(conn: Session) -> list[dict]:
     return rows
 
 
+ADMIN_VERIFY_TTL_SECONDS = 600
+
+
+def _admin_verify_ctx(request: Request, me: dict) -> dict:
+    ec = config.get_email_config()
+    enabled = bool(ec["enabled"])
+    until = int(request.session.get("admin_verified_until") or 0)
+    remaining = max(0, until - int(time.time()))
+    return {
+        "email_enabled": enabled,
+        "admin_email_verified": (not enabled) or remaining > 0,
+        "admin_verify_remaining_min": math.ceil(remaining / 60) if remaining > 0 else 0,
+        "admin_email": (me.get("email") or "").strip(),
+    }
+
+
+def _check_admin_email_verified(request: Request, redirect_to: str) -> RedirectResponse | None:
+    if not config.get_email_config()["enabled"]:
+        return None
+    until = int(request.session.get("admin_verified_until") or 0)
+    if until > int(time.time()):
+        return None
+    flash(request, "보안을 위해 먼저 상단에서 관리자 이메일 인증을 완료해 주세요.", "error")
+    return RedirectResponse(redirect_to, status_code=303)
+
+
+@router.post("/security/send-code")
+def send_admin_verify_code(
+    request: Request,
+    next: str = Form("/admin/users"),
+    conn: Session = Depends(get_db),
+):
+    me = require_admin(request, conn)
+    target = safe_next_url(next)
+    if not target.startswith("/admin"):
+        target = "/admin/users"
+    if not config.get_email_config()["enabled"]:
+        flash(request, "이메일 기능이 비활성화되어 있습니다.", "info")
+        return RedirectResponse(target, status_code=303)
+    email = (me.get("email") or "").strip().lower()
+    if not email:
+        flash(request, "관리자 계정에 등록된 이메일 주소가 없습니다. 프로필 설정에서 이메일을 먼저 등록해 주세요.", "error")
+        return RedirectResponse(target, status_code=303)
+    ratelimit.check_rate_limit("admin_verify_send", f"u:{me['id']}", limit=5, window_seconds=600)
+    try:
+        mailer.send_admin_verification_code(conn, user_id=me["id"], username=me["username"], email=email)
+        flash(request, f"인증 코드(6자리)를 {email}로 발송했습니다.", "success")
+    except mailer.EmailDeliveryError as exc:
+        flash(request, f"인증 코드 발송에 실패했습니다: {exc}", "error")
+    return RedirectResponse(target, status_code=303)
+
+
+@router.post("/security/verify-code")
+def verify_admin_verify_code(
+    request: Request,
+    code: str = Form(""),
+    next: str = Form("/admin/users"),
+    conn: Session = Depends(get_db),
+):
+    me = require_admin(request, conn)
+    target = safe_next_url(next)
+    if not target.startswith("/admin"):
+        target = "/admin/users"
+    ratelimit.check_rate_limit("admin_verify_check", f"u:{me['id']}", limit=10, window_seconds=300)
+    if mailer.verify_admin_action_code(conn, user_id=me["id"], code=code):
+        request.session["admin_verified_until"] = int(time.time()) + ADMIN_VERIFY_TTL_SECONDS
+        flash(request, "관리자 이메일 인증이 완료되었습니다. (10분간 유효)", "success")
+    else:
+        flash(request, "인증 코드가 올바르지 않거나 만료되었습니다.", "error")
+    return RedirectResponse(target, status_code=303)
+
+
 @router.get("/users")
 def users(request: Request, conn: Session = Depends(get_db)):
-    require_admin(request, conn)
+    me = require_admin(request, conn)
     rows = _load_users_with_restrictions(conn)
-    return render(request, conn, "admin/users.html", users=rows)
+    return render(request, conn, "admin/users.html", users=rows, verify_next="/admin/users", **_admin_verify_ctx(request, me))
 
 
 @router.get("/restrictions")
 def restrictions(request: Request, conn: Session = Depends(get_db)):
-    require_admin(request, conn)
+    me = require_admin(request, conn)
     rows = _load_users_with_restrictions(conn)
-    return render(request, conn, "admin/restrictions.html", users=rows)
+    return render(request, conn, "admin/restrictions.html", users=rows, verify_next="/admin/restrictions", **_admin_verify_ctx(request, me))
 
 
 @router.post("/users/{user_id}/toggle-admin")
 def toggle_admin(request: Request, user_id: int, conn: Session = Depends(get_db)):
     me = require_admin(request, conn)
+    guard = _check_admin_email_verified(request, "/admin/users")
+    if guard is not None:
+        return guard
     if me["id"] == user_id:
         flash(request, "자기 자신의 관리자 권한은 변경할 수 없습니다.", "error")
     else:
@@ -1006,6 +1082,9 @@ def toggle_admin(request: Request, user_id: int, conn: Session = Depends(get_db)
 @router.post("/users/{user_id}/delete")
 def delete_user(request: Request, user_id: int, conn: Session = Depends(get_db)):
     me = require_admin(request, conn)
+    guard = _check_admin_email_verified(request, "/admin/users")
+    if guard is not None:
+        return guard
     if me["id"] == user_id:
         flash(request, "자기 자신의 계정은 삭제할 수 없습니다.", "error")
         return RedirectResponse("/admin/users", status_code=303)
@@ -1037,6 +1116,9 @@ def bulk_restrict_users(
     conn: Session = Depends(get_db),
 ):
     me = require_admin(request, conn)
+    guard = _check_admin_email_verified(request, "/admin/restrictions")
+    if guard is not None:
+        return guard
     target_ids = sorted(set(user_ids))
     if not target_ids:
         flash(request, "대상 사용자를 한 명 이상 선택해 주세요.", "error")
@@ -1126,6 +1208,9 @@ def set_user_submit_ban_duration(
     conn: Session = Depends(get_db),
 ):
     me = require_admin(request, conn)
+    guard = _check_admin_email_verified(request, "/admin/restrictions")
+    if guard is not None:
+        return guard
     if me["id"] == user_id:
         flash(request, "자기 자신에게는 제한을 걸 수 없습니다.", "error")
         return RedirectResponse("/admin/restrictions", status_code=303)
@@ -1151,6 +1236,9 @@ def set_user_submit_ban_duration(
 @router.post("/users/{user_id}/toggle-submit-ban")
 def toggle_user_submit_ban(request: Request, user_id: int, conn: Session = Depends(get_db)):
     me = require_admin(request, conn)
+    guard = _check_admin_email_verified(request, "/admin/restrictions")
+    if guard is not None:
+        return guard
     if me["id"] == user_id:
         flash(request, "자기 자신에게는 제한을 걸 수 없습니다.", "error")
         return RedirectResponse("/admin/restrictions", status_code=303)
@@ -1170,6 +1258,9 @@ def toggle_user_submit_ban(request: Request, user_id: int, conn: Session = Depen
 @router.post("/users/{user_id}/toggle-login-ban")
 def toggle_user_login_ban(request: Request, user_id: int, conn: Session = Depends(get_db)):
     me = require_admin(request, conn)
+    guard = _check_admin_email_verified(request, "/admin/restrictions")
+    if guard is not None:
+        return guard
     if me["id"] == user_id:
         flash(request, "자기 자신에게는 제한을 걸 수 없습니다.", "error")
         return RedirectResponse("/admin/restrictions", status_code=303)

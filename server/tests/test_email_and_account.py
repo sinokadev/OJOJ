@@ -365,6 +365,63 @@ require_account_setup = true
         finally:
             conn.close()
 
+    def test_admin_actions_require_email_verification_when_enabled(self) -> None:
+        self._write_config(
+            """
+[email]
+enabled = true
+api_base_url = "https://api.resend.com"
+api_key = "re_test_key"
+from_address = "OJOJ <noreply@example.com>"
+"""
+        )
+        admin_id, admin_hash = self._create_user("admin", "adminpw123", email="admin@example.com", email_verified=1, is_admin=1)
+        bob_id, _ = self._create_user("bob", "bobpw123", is_admin=0)
+        sent_bodies: list[dict] = []
+
+        def fake_urlopen(req, timeout=10):
+            sent_bodies.append(json.loads(req.data.decode("utf-8")))
+            return _DummyResponse(200)
+
+        conn = db.open_session()
+        try:
+            sess: dict = {}
+            req = _make_request(method="POST", path="/admin/users", session=sess)
+            security.login_session(req, admin_id, admin_hash)
+
+            # Without verification, delete and ban are blocked
+            admin_routes.delete_user(req, bob_id, conn=conn)
+            self.assertIsNotNone(conn.get(User, bob_id))
+            admin_routes.toggle_user_submit_ban(req, bob_id, conn=conn)
+            bob = conn.get(User, bob_id)
+            assert bob is not None
+            self.assertEqual(bob.submit_banned, 0)
+
+            # Send 6-digit code and verify
+            with mock.patch("urllib.request.urlopen", side_effect=fake_urlopen):
+                admin_routes.send_admin_verify_code(req, next="/admin/users", conn=conn)
+            self.assertEqual(len(sent_bodies), 1)
+            subject = sent_bodies[0]["subject"]
+            code = "".join(ch for ch in subject.split(":")[-1] if ch.isdigit())
+            self.assertEqual(len(code), 6)
+
+            # Wrong code rejected
+            admin_routes.verify_admin_verify_code(req, code="000000" if code != "000000" else "111111", next="/admin/users", conn=conn)
+            self.assertIsNone(req.session.get("admin_verified_until"))
+
+            # Correct code unlocks admin actions
+            admin_routes.verify_admin_verify_code(req, code=code, next="/admin/users", conn=conn)
+            self.assertIsNotNone(req.session.get("admin_verified_until"))
+
+            # Now ban & delete succeed
+            admin_routes.toggle_user_submit_ban(req, bob_id, conn=conn)
+            conn.refresh(bob)
+            self.assertEqual(bob.submit_banned, 1)
+            admin_routes.delete_user(req, bob_id, conn=conn)
+            self.assertIsNone(conn.get(User, bob_id))
+        finally:
+            conn.close()
+
 
 if __name__ == "__main__":
     unittest.main()
