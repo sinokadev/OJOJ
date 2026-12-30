@@ -1049,6 +1049,21 @@ def verify_admin_verify_code(
     return RedirectResponse(target, status_code=303)
 
 
+@router.post("/security/lock")
+def lock_admin_verify(
+    request: Request,
+    next: str = Form("/admin/users"),
+    conn: Session = Depends(get_db),
+):
+    require_admin(request, conn)
+    target = safe_next_url(next)
+    if not target.startswith("/admin"):
+        target = "/admin/users"
+    request.session.pop("admin_verified_until", None)
+    flash(request, "관리자 이메일 인증이 해제되었습니다.", "info")
+    return RedirectResponse(target, status_code=303)
+
+
 @router.get("/users")
 def users(request: Request, conn: Session = Depends(get_db)):
     me = require_admin(request, conn)
