@@ -214,11 +214,26 @@
   </fieldset>
 
   <p class="muted small">본문은 Markdown 으로 작성하며 <code>$...$</code>, <code>$$...$$</code> 로 KaTeX 수식을 쓸 수 있습니다. 예제 입출력은 테스트케이스 화면에서 "예제"로 지정한 케이스가 표시됩니다.</p>
-  <label>문제 <textarea name="description" rows="10" data-statement-textarea>{{ p.description }}</textarea></label>
-  <label>입력 <textarea name="input_spec" rows="5" data-statement-textarea>{{ p.input_spec }}</textarea></label>
-  <label>출력 <textarea name="output_spec" rows="5" data-statement-textarea>{{ p.output_spec }}</textarea></label>
-  <label>힌트 <textarea name="hint" rows="5" data-statement-textarea>{{ p.hint }}</textarea></label>
-  <label>노트 <span class="muted small">(선택 · PDF 지문 보기와 마크다운 보기 모두에 표시)</span><textarea name="note" rows="5" data-statement-textarea>{{ p.note or '' }}</textarea></label>
+  {% macro md_editor(field_name, field_label, field_value, rows=5, hint_text='') -%}
+  <div class="md-editor-field" data-md-field>
+    <div class="md-editor-head">
+      <label class="md-editor-label" for="md-{{ field_name }}">{{ field_label }}{% if hint_text %} <span class="muted small">{{ hint_text }}</span>{% endif %}</label>
+      <div class="md-editor-tabs" role="tablist" aria-label="{{ field_label }} 편집/미리보기">
+        <button type="button" class="md-tab is-active" role="tab" aria-selected="true" data-md-tab="write">작성</button>
+        <button type="button" class="md-tab" role="tab" aria-selected="false" data-md-tab="preview">미리보기</button>
+      </div>
+    </div>
+    <textarea id="md-{{ field_name }}" name="{{ field_name }}" rows="{{ rows }}" data-statement-textarea data-md-input>{{ field_value }}</textarea>
+    <div class="md-preview-box hidden statement math" data-md-preview>
+      <div class="md markdown-body" data-md-preview-body></div>
+    </div>
+  </div>
+  {%- endmacro %}
+  {{ md_editor('description', '문제', p.description, rows=10) }}
+  {{ md_editor('input_spec', '입력', p.input_spec, rows=5) }}
+  {{ md_editor('output_spec', '출력', p.output_spec, rows=5) }}
+  {{ md_editor('hint', '힌트', p.hint, rows=5) }}
+  {{ md_editor('note', '노트', p.note or '', rows=5, hint_text='(선택 · PDF 지문 보기와 마크다운 보기 모두에 표시)') }}
   <button class="btn btn-primary" data-loading-text="{% if is_new %}등록 중...{% else %}저장 중...{% endif %}">{% if is_new %}등록{% else %}저장{% endif %}</button>
 </form>
 

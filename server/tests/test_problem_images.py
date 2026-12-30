@@ -333,6 +333,76 @@ class ProblemStagedImageTests(unittest.TestCase):
         finally:
             session.close()
 
+    def test_markdown_preview_endpoint_and_form_tabs(self) -> None:
+        client, csrf = self._login_admin()
+        st, _, html = client.get("/admin/problems/new")
+        self.assertEqual(st, 200)
+        self.assertEqual(html.count("data-md-field"), 5)
+        self.assertEqual(html.count('data-md-tab="preview"'), 5)
+        self.assertIn("data-server-clock", html)
+        self.assertIn("data-server-epoch-ms=", html)
+        self.assertIn("data-server-tz=", html)
+
+        # Call JSON markdown preview endpoint with X-CSRF-Token
+        payload = json.dumps(
+            {
+                "text": "수식 $a < b$\n\n![그림]({{image:1}})\n\n<script>alert(1)</script>\n\n**굵게**"
+            }
+        ).encode("utf-8")
+        headers = [
+            (b"host", b"testserver"),
+            (b"content-type", b"application/json"),
+            (b"content-length", str(len(payload)).encode("ascii")),
+            (b"x-csrf-token", csrf.encode("ascii")),
+            (b"cookie", "; ".join(f"{k}={v}" for k, v in client.cookies.items()).encode("latin-1")),
+        ]
+        scope = {
+            "type": "http",
+            "asgi": {"version": "3.0"},
+            "http_version": "1.1",
+            "method": "POST",
+            "scheme": "http",
+            "path": "/admin/markdown-preview",
+            "raw_path": b"/admin/markdown-preview",
+            "query_string": b"",
+            "headers": headers,
+            "client": ("127.0.0.1", 12345),
+            "server": ("testserver", 80),
+        }
+        sent = False
+
+        async def receive():
+            nonlocal sent
+            if not sent:
+                sent = True
+                return {"type": "http.request", "body": payload, "more_body": False}
+            return {"type": "http.disconnect"}
+
+        status_code = 500
+        chunks: list[bytes] = []
+
+        async def send(message):
+            nonlocal status_code
+            if message["type"] == "http.response.start":
+                status_code = message["status"]
+            elif message["type"] == "http.response.body":
+                chunks.append(message.get("body", b""))
+
+        asyncio.run(client.app(scope, receive, send))
+        self.assertEqual(status_code, 200)
+        data = json.loads(b"".join(chunks).decode("utf-8"))
+        rendered = data["html"]
+        self.assertIn("<strong>굵게</strong>", rendered)
+        self.assertIn("$a &lt; b$", rendered)
+        self.assertIn('src="{{image:1}}"', rendered)
+        self.assertNotIn("<script>", rendered)
+        self.assertNotIn("alert(1)", rendered)
+
+        # Unauthenticated request must be rejected
+        anon = _SimpleAsgiClient(self.app)
+        st_anon, _, _ = anon.post("/admin/markdown-preview", {"text": "hi"})
+        self.assertIn(st_anon, (401, 403))
+
 
 if __name__ == "__main__":
     unittest.main()

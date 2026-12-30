@@ -481,6 +481,9 @@ document.addEventListener("DOMContentLoaded", () => {
     wrap.appendChild(btn);
   });
 
+  // Shared map of staged image placeholder key -> browser blob URL for live preview
+  const stagedImageUrls = new Map();
+
   // 11. Staged statement image uploader with placeholders on admin problem form
   const imgUploader = document.querySelector("[data-img-uploader]");
   if (imgUploader) {
@@ -546,6 +549,10 @@ document.addEventListener("DOMContentLoaded", () => {
     };
 
     const syncSubmitInputs = () => {
+      stagedImageUrls.clear();
+      staged.forEach((item) => {
+        stagedImageUrls.set(item.key, item.url);
+      });
       if (submitInput && typeof DataTransfer !== "undefined") {
         const dt = new DataTransfer();
         staged.forEach((item) => dt.items.add(item.file));
@@ -761,5 +768,170 @@ document.addEventListener("DOMContentLoaded", () => {
     window.addEventListener("beforeunload", () => {
       staged.forEach((item) => URL.revokeObjectURL(item.url));
     });
+  }
+
+  // 12. Markdown preview tabs on admin problem form
+  const mdFields = Array.from(document.querySelectorAll("[data-md-field]"));
+  if (mdFields.length) {
+    const getCsrfToken = () => {
+      const input = document.querySelector("input[name='csrf_token']");
+      return input ? input.value : "";
+    };
+
+    const resolveStagedImages = (container) => {
+      const re = /^\{\{image:([^{}\s]+)\}\}$/;
+      container.querySelectorAll("img").forEach((img) => {
+        const rawSrc = img.getAttribute("src") || "";
+        let decoded = rawSrc;
+        try {
+          decoded = decodeURIComponent(rawSrc);
+        } catch {
+          decoded = rawSrc;
+        }
+        const m = decoded.match(re);
+        if (!m) return;
+        const url = stagedImageUrls.get(m[1]);
+        if (url) {
+          img.setAttribute("src", url);
+          img.dataset.stagedPreview = "1";
+          if (!img.getAttribute("title")) {
+            img.setAttribute("title", `업로드 예약된 이미지 ({{image:${m[1]}}})`);
+          }
+        }
+      });
+    };
+
+    const renderRichContent = (container) => {
+      if (typeof renderMathInElement === "function") {
+        renderMathInElement(container, {
+          delimiters: [
+            { left: "$$", right: "$$", display: true },
+            { left: "\\[", right: "\\]", display: true },
+            { left: "$", right: "$", display: false },
+            { left: "\\(", right: "\\)", display: false },
+          ],
+          throwOnError: false,
+        });
+      }
+      if (typeof hljs !== "undefined") {
+        container.querySelectorAll("pre code").forEach((el) => {
+          hljs.highlightElement(el);
+        });
+      }
+    };
+
+    mdFields.forEach((field) => {
+      const writeTab = field.querySelector("[data-md-tab='write']");
+      const previewTab = field.querySelector("[data-md-tab='preview']");
+      const textarea = field.querySelector("[data-md-input]");
+      const previewBox = field.querySelector("[data-md-preview]");
+      const previewBody = field.querySelector("[data-md-preview-body]");
+      if (!writeTab || !previewTab || !textarea || !previewBox || !previewBody) return;
+
+      let reqSeq = 0;
+
+      const setMode = (mode) => {
+        const isPreview = mode === "preview";
+        writeTab.classList.toggle("is-active", !isPreview);
+        writeTab.setAttribute("aria-selected", String(!isPreview));
+        previewTab.classList.toggle("is-active", isPreview);
+        previewTab.setAttribute("aria-selected", String(isPreview));
+        textarea.classList.toggle("hidden", isPreview);
+        previewBox.classList.toggle("hidden", !isPreview);
+      };
+
+      writeTab.addEventListener("click", () => {
+        reqSeq++;
+        setMode("write");
+        textarea.focus();
+      });
+
+      previewTab.addEventListener("click", async () => {
+        setMode("preview");
+        const mySeq = ++reqSeq;
+        const text = textarea.value || "";
+        if (!text.trim()) {
+          previewBody.innerHTML = '<p class="muted small">미리볼 내용이 없습니다.</p>';
+          return;
+        }
+        previewBody.innerHTML = '<p class="muted small">미리보기 불러오는 중...</p>';
+        try {
+          const res = await fetch("/admin/markdown-preview", {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              "X-CSRF-Token": getCsrfToken(),
+            },
+            body: JSON.stringify({ text }),
+          });
+          if (mySeq !== reqSeq) return;
+          if (!res.ok) {
+            previewBody.innerHTML = '<p class="muted small">미리보기를 불러오지 못했습니다.</p>';
+            return;
+          }
+          const data = await res.json();
+          if (mySeq !== reqSeq) return;
+          previewBody.innerHTML = data.html || '<p class="muted small">미리볼 내용이 없습니다.</p>';
+          resolveStagedImages(previewBody);
+          renderRichContent(previewBody);
+        } catch {
+          if (mySeq !== reqSeq) return;
+          previewBody.innerHTML = '<p class="muted small">미리보기 요청 중 오류가 발생했습니다.</p>';
+        }
+      });
+    });
+  }
+
+  // 13. Real-time server clock in footer
+  const clockEl = document.querySelector("[data-server-clock]");
+  if (clockEl) {
+    const initialEpochMs = Number(clockEl.dataset.serverEpochMs);
+    const tz = (clockEl.dataset.serverTz || "").trim();
+    if (Number.isFinite(initialEpochMs) && initialEpochMs > 0) {
+      const startPerf = typeof performance !== "undefined" ? performance.now() : null;
+      const startWall = Date.now();
+
+      let formatter = null;
+      try {
+        const opts = {
+          year: "numeric",
+          month: "2-digit",
+          day: "2-digit",
+          hour: "2-digit",
+          minute: "2-digit",
+          second: "2-digit",
+          hour12: false,
+        };
+        if (tz) opts.timeZone = tz;
+        formatter = new Intl.DateTimeFormat("en-CA", opts);
+      } catch {
+        formatter = null;
+      }
+
+      const formatServerTime = (ms) => {
+        const dt = new Date(ms);
+        if (formatter) {
+          const parts = {};
+          formatter.formatToParts(dt).forEach((p) => {
+            parts[p.type] = p.value;
+          });
+          if (parts.year && parts.month && parts.day && parts.hour && parts.minute && parts.second) {
+            const hh = parts.hour === "24" ? "00" : parts.hour;
+            return `${parts.year}-${parts.month}-${parts.day} ${hh}:${parts.minute}:${parts.second}`;
+          }
+        }
+        const pad = (n) => String(n).padStart(2, "0");
+        return `${dt.getFullYear()}-${pad(dt.getMonth() + 1)}-${pad(dt.getDate())} ${pad(dt.getHours())}:${pad(dt.getMinutes())}:${pad(dt.getSeconds())}`;
+      };
+
+      const tick = () => {
+        const elapsed = startPerf !== null ? performance.now() - startPerf : Date.now() - startWall;
+        const nowMs = initialEpochMs + elapsed;
+        clockEl.textContent = formatServerTime(nowMs);
+        const delay = 1000 - (Math.floor(nowMs) % 1000) + 15;
+        setTimeout(tick, Math.max(100, delay));
+      };
+      tick();
+    }
   }
 });

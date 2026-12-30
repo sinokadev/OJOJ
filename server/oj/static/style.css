@@ -244,6 +244,21 @@ main.container {
   color: var(--muted);
   font-size: 13px;
 }
+.footer-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-2);
+  flex-wrap: wrap;
+}
+.footer-sep {
+  opacity: 0.6;
+}
+.server-clock time {
+  font-family: var(--mono);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text);
+}
 
 /* Headings & page layout */
 h1 {
@@ -710,6 +725,67 @@ textarea:focus {
   background: #e7f1ff;
   border: 1px solid #b6d4fe;
   border-radius: var(--radius-sm);
+}
+
+/* Markdown editor write/preview tabs */
+.md-editor-field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+}
+.md-editor-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  flex-wrap: wrap;
+}
+.md-editor-label {
+  display: inline-block !important;
+  font-weight: 500;
+  font-size: 13px;
+  margin: 0;
+}
+.md-editor-tabs {
+  display: inline-flex;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  overflow: hidden;
+  background: var(--surface);
+}
+.md-tab {
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  padding: 4px 10px;
+  height: auto;
+  cursor: pointer;
+}
+.md-tab + .md-tab {
+  border-left: 1px solid var(--border);
+}
+.md-tab:hover {
+  color: var(--text);
+  background: var(--surface-hover);
+}
+.md-tab.is-active {
+  color: var(--primary);
+  background: var(--bg);
+  font-weight: 600;
+}
+.md-preview-box {
+  min-height: 120px;
+  padding: var(--sp-3) var(--sp-4);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--bg);
+}
+.md-preview-box img[data-staged-preview="1"] {
+  outline: 2px dashed var(--primary);
+  outline-offset: 2px;
 }
 
 .result { font-weight: 700; }

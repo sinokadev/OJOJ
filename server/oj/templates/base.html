@@ -48,7 +48,11 @@
 </main>
 <footer class="container footer">
   <span>{% if site.footer %}{{ site.footer }}{% endif %}</span>
-  <span>Powered by <a href="https://github.com/sinokadev/OJOJ" target="_blank" rel="noopener noreferrer">OJOJ</a>{% if git_commit %} (<a href="https://github.com/sinokadev/OJOJ/commit/{{ git_commit_full }}" target="_blank" rel="noopener noreferrer">{{ git_commit }}</a>){% endif %}</span>
+  <span class="footer-meta">
+    <span class="server-clock" title="서버 시간 ({{ server_tz }})">서버 시간 <time data-server-clock data-server-epoch-ms="{{ server_now_ms }}" data-server-tz="{{ server_tz }}">{{ server_now_display }}</time></span>
+    <span class="footer-sep" aria-hidden="true">·</span>
+    <span>Powered by <a href="https://github.com/sinokadev/OJOJ" target="_blank" rel="noopener noreferrer">OJOJ</a>{% if git_commit %} (<a href="https://github.com/sinokadev/OJOJ/commit/{{ git_commit_full }}" target="_blank" rel="noopener noreferrer">{{ git_commit }}</a>){% endif %}</span>
+  </span>
 </footer>
 </body>
 </html>

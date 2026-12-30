@@ -18,6 +18,7 @@ from sqlalchemy.orm import Session
 
 from .. import assets, config, judging, mailer, problem_package, ratelimit, sources as src_svc, testcases
 from ..db import get_db, next_problem_id, now, transaction
+from ..markdown_render import render_markdown
 from ..models import Judgehost, Problem, Submission, Testcase, User
 from ..security import flash, require_admin, safe_next_url, verify_csrf
 from ..templating import render
@@ -569,6 +570,28 @@ async def import_problem_package(request: Request, conn: Session = Depends(get_d
     for w in res["warnings"]:
         flash(request, w, "info")
     return RedirectResponse(f"/admin/problems/{res['problem_id']}/edit", status_code=303)
+
+
+@router.post("/markdown-preview")
+async def markdown_preview(request: Request, conn: Session = Depends(get_db)):
+    require_admin(request, conn)
+    text = ""
+    ctype = (request.headers.get("content-type") or "").lower()
+    if "application/json" in ctype:
+        try:
+            payload = await request.json()
+        except Exception:
+            payload = {}
+        if isinstance(payload, dict):
+            raw = payload.get("text")
+            if isinstance(raw, str):
+                text = raw
+    else:
+        form = await request.form()
+        raw = form.get("text")
+        if isinstance(raw, str):
+            text = raw
+    return JSONResponse({"html": render_markdown(text)})
 
 
 @router.get("/problems/new")

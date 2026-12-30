@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import os
 import subprocess
+import time
+from datetime import datetime
 from pathlib import Path
 
 from fastapi import Request
@@ -148,4 +150,8 @@ def render(request: Request, db: Session, name: str, status_code: int = 200, **c
     if "restricted_users" not in ctx:
         ctx["restricted_users"] = get_restricted_usernames(db)
     ctx["flashes"] = pop_flashes(request)
+    server_dt = datetime.now(config.get_tz())
+    ctx["server_now_ms"] = int(time.time() * 1000)
+    ctx["server_now_display"] = server_dt.strftime("%Y-%m-%d %H:%M:%S")
+    ctx["server_tz"] = site["timezone"]
     return templates.TemplateResponse(request, name, ctx, status_code=status_code)
