@@ -128,10 +128,11 @@ class BoardFeatureTests(unittest.TestCase):
             ts = db.now()
             pw = security.hash_password("password123")
             with db.transaction(session):
+                pv = config.PRIVACY_POLICY_VERSION
                 session.add_all([
-                    User(username="admin", password_hash=pw, is_admin=1, created_at=ts),
-                    User(username="alice", password_hash=pw, is_admin=0, created_at=ts),
-                    User(username="bob", password_hash=pw, is_admin=0, created_at=ts),
+                    User(username="admin", password_hash=pw, is_admin=1, privacy_policy_version=pv, privacy_policy_agreed_at=ts, created_at=ts),
+                    User(username="alice", password_hash=pw, is_admin=0, privacy_policy_version=pv, privacy_policy_agreed_at=ts, created_at=ts),
+                    User(username="bob", password_hash=pw, is_admin=0, privacy_policy_version=pv, privacy_policy_agreed_at=ts, created_at=ts),
                     Problem(id=1099, title="비밀문제", is_public=0, created_at=ts, updated_at=ts),
                 ])
         finally:

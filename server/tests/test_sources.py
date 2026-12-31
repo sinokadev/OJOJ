@@ -75,6 +75,8 @@ class SourceGroupWebTests(unittest.TestCase):
                         username="admin",
                         password_hash=security.hash_password("AdminPass1!"),
                         is_admin=1,
+                        privacy_policy_version=config.PRIVACY_POLICY_VERSION,
+                        privacy_policy_agreed_at=ts,
                         created_at=ts,
                     )
                 )
@@ -83,6 +85,8 @@ class SourceGroupWebTests(unittest.TestCase):
                         username="alice",
                         password_hash=security.hash_password("AlicePass1!"),
                         is_admin=0,
+                        privacy_policy_version=config.PRIVACY_POLICY_VERSION,
+                        privacy_policy_agreed_at=ts,
                         created_at=ts,
                     )
                 )

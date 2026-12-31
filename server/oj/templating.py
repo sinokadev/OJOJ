@@ -15,7 +15,7 @@ from sqlalchemy.orm import Session
 
 from . import config
 from .models import Submission, User
-from .security import current_user, get_csrf_token, pop_flashes
+from .security import current_user, get_csrf_token, pop_flashes, safe_next_url, user_needs_privacy_consent
 
 _STATIC_DIR = Path(__file__).parent / "static"
 
@@ -157,4 +157,12 @@ def render(request: Request, db: Session, name: str, status_code: int = 200, **c
     ctx.setdefault("privacy_version", config.PRIVACY_POLICY_VERSION)
     ctx.setdefault("privacy_consent_required", config.is_privacy_consent_required())
     ctx.setdefault("policy", site["policy"])
+    path = request.url.path
+    modal_exempt = path in ("/privacy", "/privacy/consent", "/terms", "/login", "/register", "/settings/setup")
+    ctx.setdefault(
+        "show_privacy_modal",
+        bool(user and not modal_exempt and user_needs_privacy_consent(user)),
+    )
+    next_raw = path + (f"?{request.url.query}" if request.url.query else "")
+    ctx.setdefault("privacy_next_url", safe_next_url(next_raw))
     return templates.TemplateResponse(request, name, ctx, status_code=status_code)

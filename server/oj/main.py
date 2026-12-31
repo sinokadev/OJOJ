@@ -127,14 +127,6 @@ def create_app() -> FastAPI:
         openapi_url="/openapi.json" if docs_enabled else None,
         redoc_url=None,
     )
-    app.add_middleware(
-        SessionMiddleware,
-        secret_key=config.get_secret_key(),
-        session_cookie="ojoj_session",
-        max_age=60 * 60 * 24 * 30,
-        same_site="lax",
-        https_only=https_mode,
-    )
 
     @app.middleware("http")
     async def security_middleware(request: Request, call_next):
@@ -145,14 +137,23 @@ def create_app() -> FastAPI:
             return JSONResponse({"code": 403, "message": "Forbidden"}, status_code=403)
 
         if (
-            request.method == "GET"
-            and (config.is_account_setup_required() or config.is_privacy_consent_required())
+            (config.is_account_setup_required() or config.is_privacy_consent_required())
             and "session" in request.scope
             and request.session.get("uid")
         ):
-            need_setup_check = config.is_account_setup_required() and not _is_setup_exempt(path)
-            need_privacy_check = config.is_privacy_consent_required() and not _is_privacy_exempt(path)
-            if need_setup_check or need_privacy_check:
+            need_setup_check = (
+                request.method == "GET"
+                and config.is_account_setup_required()
+                and not _is_setup_exempt(path)
+            )
+            # For privacy consent: GET pages render the full-screen blocking modal overlay directly,
+            # while non-GET state-changing requests are blocked server-side until consent is given.
+            need_privacy_block = (
+                request.method not in ("GET", "HEAD", "OPTIONS")
+                and config.is_privacy_consent_required()
+                and not _is_privacy_exempt(path)
+            )
+            if need_setup_check or need_privacy_block:
                 session = db.open_session()
                 try:
                     user = current_user(request, session)
@@ -160,10 +161,11 @@ def create_app() -> FastAPI:
                     session.close()
                 if need_setup_check and user_needs_account_setup(user):
                     return RedirectResponse("/settings/setup", status_code=303)
-                if need_privacy_check and user_needs_privacy_consent(user):
-                    next_target = path + (f"?{request.url.query}" if request.url.query else "")
-                    safe_next = quote(safe_next_url(next_target), safe="")
-                    return RedirectResponse(f"/privacy/consent?next={safe_next}", status_code=303)
+                if need_privacy_block and user_needs_privacy_consent(user):
+                    return JSONResponse(
+                        {"code": 403, "message": "개인정보 처리방침에 동의한 후 이용할 수 있습니다."},
+                        status_code=403,
+                    )
 
         response = await call_next(request)
         response.headers.setdefault("X-Content-Type-Options", "nosniff")
@@ -174,6 +176,15 @@ def create_app() -> FastAPI:
         if https_mode:
             response.headers.setdefault("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
         return response
+
+    app.add_middleware(
+        SessionMiddleware,
+        secret_key=config.get_secret_key(),
+        session_cookie="ojoj_session",
+        max_age=60 * 60 * 24 * 30,
+        same_site="lax",
+        https_only=https_mode,
+    )
 
     app.mount("/static", StaticFiles(directory=str(Path(__file__).parent / "static")), name="static")
     app.include_router(judgehost_api.router, prefix="/api/v4", tags=["judgehost"])

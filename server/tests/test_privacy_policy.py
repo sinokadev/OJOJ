@@ -1,4 +1,4 @@
-"""Tests for privacy policy page, versioned consent enforcement, toggle, and signup consent."""
+"""Tests for privacy policy, terms, versioned consent modal blocking, toggle, and signup consent."""
 
 from __future__ import annotations
 
@@ -69,7 +69,6 @@ class TestPrivacyPolicy(unittest.TestCase):
         db.init_db()
         self._write_config("[privacy]\nrequire_consent = true\n")
         self.app = create_app()
-        # Extract the HTTP security middleware function directly for testing
         self._middleware = None
         for mw in self.app.user_middleware:
             if mw.kwargs.get("dispatch") is not None:
@@ -133,6 +132,8 @@ class TestPrivacyPolicy(unittest.TestCase):
             self.assertIn("개인정보 처리방침", body)
             self.assertIn('href="/terms"', body)
             self.assertIn("이용약관", body)
+            # Logged-out users do not see the blocking modal
+            self.assertNotIn("privacy-modal-backdrop", body)
 
             priv = web_routes.privacy_policy(_make_request(path="/privacy"), conn=conn)
             priv_body = priv.body.decode("utf-8")
@@ -184,7 +185,6 @@ third_party_notice = "테스트 외부 로깅 서비스"
             self.assertIn("대한민국", terms_body)
             self.assertIn("2027-02-01", terms_body)
 
-            # Custom URLs redirect and replace footer links
             self._write_config(
                 """
 [policy]
@@ -204,37 +204,52 @@ terms_url = "https://example.org/terms"
             self.assertIn('href="https://example.org/privacy"', list_body)
             self.assertIn('href="https://example.org/terms"', list_body)
 
-            # Unsafe URL scheme is ignored
             self._write_config('[policy]\nprivacy_url = "javascript:alert(1)"\n')
             self.assertEqual(config.get_policy_config()["privacy_url"], "")
         finally:
             conn.close()
 
-    def test_unconsented_user_redirected_and_can_consent(self) -> None:
+    def test_unconsented_user_sees_blocking_modal_and_post_is_blocked(self) -> None:
         uid, pw_hash = self._create_user("alice")
         session = self._session_for(uid, pw_hash)
 
-        # Middleware redirects authenticated user without consent
-        res = self._run_mw(_make_request(path="/problems", query_string="page=2", session=session))
-        self.assertEqual(res.status_code, 303)
-        self.assertEqual(res.headers["location"], "/privacy/consent?next=%2Fproblems%3Fpage%3D2")
+        # GET passes through middleware so the page renders with the full-screen blocking modal
+        get_mw_res = self._run_mw(_make_request(path="/problems", query_string="page=2", session=session))
+        self.assertEqual(get_mw_res.status_code, 200)
 
-        # Exempt routes are not redirected
-        for exempt_path in ("/privacy", "/privacy/consent", "/terms", "/logout"):
-            exempt_res = self._run_mw(_make_request(path=exempt_path, session=session))
+        # State-changing POST on non-exempt path is blocked with 403
+        post_mw_res = self._run_mw(_make_request(method="POST", path="/problems/1000/submit", session=session))
+        self.assertEqual(post_mw_res.status_code, 403)
+
+        # Exempt POST routes (/privacy/consent, /logout) remain allowed
+        for exempt_path in ("/privacy/consent", "/logout"):
+            exempt_res = self._run_mw(_make_request(method="POST", path=exempt_path, session=session))
             self.assertEqual(exempt_res.status_code, 200)
 
         conn = db.open_session()
         try:
-            # Privacy policy shows 미동의 badge
-            priv = web_routes.privacy_policy(_make_request(path="/privacy", session=session), conn=conn)
-            self.assertIn("미동의", priv.body.decode("utf-8"))
+            # Rendered page contains full-screen blocking modal and body lock class
+            page_body = web_routes.problem_list(
+                _make_request(path="/problems", query_string="page=2", session=session),
+                page=2,
+                conn=conn,
+            ).body.decode("utf-8")
+            self.assertIn('class="privacy-locked"', page_body)
+            self.assertIn("privacy-modal-backdrop", page_body)
+            self.assertIn('aria-modal="true"', page_body)
+            self.assertIn('name="next" value="/problems?page=2"', page_body)
 
-            # Consent page renders
-            consent_page = web_routes.privacy_consent_form(
-                _make_request(path="/privacy/consent", session=session), next="/problems", conn=conn
-            )
-            self.assertEqual(consent_page.status_code, 200)
+            # Standalone /privacy and /terms pages do NOT show the modal overlay
+            priv_body = web_routes.privacy_policy(
+                _make_request(path="/privacy", session=session), conn=conn
+            ).body.decode("utf-8")
+            self.assertIn("미동의", priv_body)
+            self.assertNotIn("privacy-modal-backdrop", priv_body)
+
+            terms_body = web_routes.terms_of_service(
+                _make_request(path="/terms", session=session), conn=conn
+            ).body.decode("utf-8")
+            self.assertNotIn("privacy-modal-backdrop", terms_body)
 
             # Submitting without checking agree fails with 400
             bad = web_routes.privacy_consent_submit(
@@ -249,30 +264,45 @@ terms_url = "https://example.org/terms"
             ok = web_routes.privacy_consent_submit(
                 _make_request(method="POST", path="/privacy/consent", session=session),
                 agree="1",
-                next="/problems",
+                next="/problems?page=2",
                 conn=conn,
             )
             self.assertEqual(ok.status_code, 303)
-            self.assertEqual(ok.headers["location"], "/problems")
+            self.assertEqual(ok.headers["location"], "/problems?page=2")
 
             u = conn.get(User, uid)
             assert u is not None
             self.assertEqual(u.privacy_policy_version, config.PRIVACY_POLICY_VERSION)
             self.assertIsNotNone(u.privacy_policy_agreed_at)
+
+            # After consent, modal disappears and POST is allowed
+            after_body = web_routes.problem_list(
+                _make_request(path="/problems", session=session), conn=conn
+            ).body.decode("utf-8")
+            self.assertNotIn("privacy-modal-backdrop", after_body)
+            self.assertNotIn('class="privacy-locked"', after_body)
         finally:
             conn.close()
 
-        # After consent, middleware allows access
-        after = self._run_mw(_make_request(path="/problems", session=session))
-        self.assertEqual(after.status_code, 200)
+        after_post = self._run_mw(_make_request(method="POST", path="/problems/1000/submit", session=session))
+        self.assertEqual(after_post.status_code, 200)
 
-    def test_toggle_off_disables_consent_redirect(self) -> None:
+    def test_toggle_off_disables_modal_and_blocking(self) -> None:
         uid, pw_hash = self._create_user("bob")
         session = self._session_for(uid, pw_hash)
         self._write_config("[privacy]\nrequire_consent = false\n")
 
-        res = self._run_mw(_make_request(path="/problems", session=session))
-        self.assertEqual(res.status_code, 200)
+        post_res = self._run_mw(_make_request(method="POST", path="/problems/1000/submit", session=session))
+        self.assertEqual(post_res.status_code, 200)
+
+        conn = db.open_session()
+        try:
+            body = web_routes.problem_list(
+                _make_request(path="/problems", session=session), conn=conn
+            ).body.decode("utf-8")
+            self.assertNotIn("privacy-modal-backdrop", body)
+        finally:
+            conn.close()
 
     def test_env_override_toggles_consent(self) -> None:
         uid, pw_hash = self._create_user("carol")
@@ -281,21 +311,28 @@ terms_url = "https://example.org/terms"
         with mock.patch.dict(os.environ, {"OJ_REQUIRE_PRIVACY_CONSENT": "false"}, clear=False):
             config._config_cache = ("", None, {})
             self.assertFalse(config.is_privacy_consent_required())
-            res = self._run_mw(_make_request(path="/problems", session=session))
+            res = self._run_mw(_make_request(method="POST", path="/problems/1000/submit", session=session))
             self.assertEqual(res.status_code, 200)
 
-    def test_outdated_version_triggers_reconsent(self) -> None:
+    def test_outdated_version_shows_modal_again(self) -> None:
         uid, pw_hash = self._create_user("dave", policy_version="2020-01-01")
         session = self._session_for(uid, pw_hash)
 
-        res = self._run_mw(_make_request(path="/submissions", session=session))
-        self.assertEqual(res.status_code, 303)
-        self.assertEqual(res.headers["location"], "/privacy/consent?next=%2Fsubmissions")
+        post_res = self._run_mw(_make_request(method="POST", path="/problems/1000/submit", session=session))
+        self.assertEqual(post_res.status_code, 403)
+
+        conn = db.open_session()
+        try:
+            body = web_routes.problem_list(
+                _make_request(path="/problems", session=session), conn=conn
+            ).body.decode("utf-8")
+            self.assertIn("privacy-modal-backdrop", body)
+        finally:
+            conn.close()
 
     def test_login_and_register_consent_flow(self) -> None:
         conn = db.open_session()
         try:
-            # Register without agreeing fails when enabled
             bad_req = _make_request(method="POST", path="/register")
             bad = web_routes.register(
                 bad_req,
@@ -309,7 +346,6 @@ terms_url = "https://example.org/terms"
             self.assertEqual(bad.status_code, 200)
             self.assertIsNone(conn.query(User).filter(User.username == "newuser").first())
 
-            # Register with agreeing succeeds and stores consent version/timestamp
             ok_req = _make_request(method="POST", path="/register")
             ok = web_routes.register(
                 ok_req,
@@ -325,7 +361,7 @@ terms_url = "https://example.org/terms"
             self.assertEqual(u.privacy_policy_version, config.PRIVACY_POLICY_VERSION)
             self.assertIsNotNone(u.privacy_policy_agreed_at)
 
-            # Login with outdated version redirects to /privacy/consent
+            # Login with outdated version lands on target page (where modal overlay blocks access)
             self._create_user("olduser", policy_version="2020-01-01")
             login_req = _make_request(method="POST", path="/login")
             login_res = web_routes.login(
@@ -336,6 +372,6 @@ terms_url = "https://example.org/terms"
                 conn=conn,
             )
             self.assertEqual(login_res.status_code, 303)
-            self.assertEqual(login_res.headers["location"], "/privacy/consent?next=%2Fproblems")
+            self.assertEqual(login_res.headers["location"], "/problems")
         finally:
             conn.close()

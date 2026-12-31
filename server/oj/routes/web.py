@@ -1270,9 +1270,6 @@ def login(
     if user_needs_account_setup(user_info):
         flash(request, "계속 이용하려면 이메일 및 비밀번호 설정(또는 인증)을 완료해 주세요.", "info")
         return RedirectResponse("/settings/setup", status_code=303)
-    if user_needs_privacy_consent(user_info):
-        safe_target = quote(_safe_next(next), safe="")
-        return RedirectResponse(f"/privacy/consent?next={safe_target}", status_code=303)
     return RedirectResponse(_safe_next(next), status_code=303)
 
 

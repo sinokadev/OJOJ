@@ -145,7 +145,7 @@ class ProblemStagedImageTests(unittest.TestCase):
             ts = db.now()
             pw = security.hash_password("password123")
             with db.transaction(session):
-                session.add(User(username="admin", password_hash=pw, is_admin=1, created_at=ts))
+                session.add(User(username="admin", password_hash=pw, is_admin=1, privacy_policy_version=config.PRIVACY_POLICY_VERSION, privacy_policy_agreed_at=ts, created_at=ts))
         finally:
             session.close()
 

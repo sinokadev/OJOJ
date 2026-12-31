@@ -17,7 +17,7 @@
   <script defer src="/static/app.js?v={{ static_version }}"></script>
   {% block head_extra %}{% endblock %}
 </head>
-<body>
+<body{% if show_privacy_modal %} class="privacy-locked"{% endif %}>
 <header class="topbar">
   <div class="container nav">
     <a class="brand" href="/">{{ site_name }}</a>
@@ -58,5 +58,6 @@
     <span>Powered by <a href="https://github.com/sinokadev/OJOJ" target="_blank" rel="noopener noreferrer">OJOJ</a>{% if git_commit %} (<a href="https://github.com/sinokadev/OJOJ/commit/{{ git_commit_full }}" target="_blank" rel="noopener noreferrer">{{ git_commit }}</a>){% endif %}</span>
   </span>
 </footer>
+{% include "_privacy_modal.html" %}
 </body>
 </html>
