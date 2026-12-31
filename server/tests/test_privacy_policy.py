@@ -386,3 +386,36 @@ terms_url = "https://example.org/terms"
             self.assertEqual(login_res.headers["location"], "/problems")
         finally:
             conn.close()
+
+    def test_umami_analytics_config_script_csp_and_privacy_notice(self) -> None:
+        # Disabled by default
+        conn = db.open_session()
+        try:
+            default_html = web_routes.problem_list(_make_request(path="/problems"), conn=conn).body.decode("utf-8")
+            self.assertNotIn("data-website-id", default_html)
+
+            # Enabled with valid URL and website_id
+            self._write_config(
+                """
+[umami]
+enabled = true
+script_url = "https://umami.example.org/script.js"
+website_id = "12345678-1234-1234-1234-1234567890ab"
+"""
+            )
+            cfg = config.get_umami_config()
+            self.assertTrue(cfg["enabled"])
+            self.assertEqual(cfg["origin"], "https://umami.example.org")
+
+            html = web_routes.problem_list(_make_request(path="/problems"), conn=conn).body.decode("utf-8")
+            self.assertIn('src="https://umami.example.org/script.js"', html)
+            self.assertIn('data-website-id="12345678-1234-1234-1234-1234567890ab"', html)
+
+            mw_res = self._run_mw(_make_request(path="/problems"))
+            csp = mw_res.headers["content-security-policy"]
+            self.assertIn("https://umami.example.org", csp)
+
+            priv_html = web_routes.privacy_policy(_make_request(path="/privacy"), conn=conn).body.decode("utf-8")
+            self.assertIn("Umami", priv_html)
+        finally:
+            conn.close()

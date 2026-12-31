@@ -116,6 +116,23 @@ def _is_internal_client(request: Request) -> bool:
         return host == "testclient"
 
 
+def _build_csp() -> str:
+    umami_origin = config.get_umami_config().get("origin", "")
+    if not umami_origin:
+        return _DEFAULT_CSP
+    return (
+        _DEFAULT_CSP
+        .replace(
+            "script-src 'self' https://cdn.jsdelivr.net blob:;",
+            f"script-src 'self' https://cdn.jsdelivr.net {umami_origin} blob:;",
+        )
+        .replace(
+            "connect-src 'self' https://cdn.jsdelivr.net;",
+            f"connect-src 'self' https://cdn.jsdelivr.net {umami_origin};",
+        )
+    )
+
+
 def create_app() -> FastAPI:
     docs_enabled = config.enable_docs()
     https_mode = config.https_only()
@@ -172,7 +189,7 @@ def create_app() -> FastAPI:
         response.headers.setdefault("X-Frame-Options", "DENY")
         response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
         response.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
-        response.headers.setdefault("Content-Security-Policy", _DEFAULT_CSP)
+        response.headers.setdefault("Content-Security-Policy", _build_csp())
         if https_mode:
             response.headers.setdefault("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
         return response

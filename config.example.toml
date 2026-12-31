@@ -61,6 +61,16 @@ third_party_notice = ""
 privacy_url = ""
 terms_url = ""
 
+[umami]
+# Umami (https://umami.is/) 웹 분석 사용 여부 (true로 설정하면 활성화)
+enabled = false
+
+# Umami 스크립트 URL (Umami Cloud 또는 셀프 호스팅 주소)
+script_url = "https://cloud.umami.is/script.js"
+
+# Umami Website ID
+website_id = ""
+
 [email]
 # Resend 호환 이메일 발송/인증 사용 여부 (true로 설정하면 활성화)
 enabled = false

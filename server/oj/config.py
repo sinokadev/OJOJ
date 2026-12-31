@@ -10,6 +10,7 @@ import secrets
 import tomllib
 from datetime import timedelta, timezone, tzinfo
 from pathlib import Path
+from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 SERVER_DIR = Path(__file__).resolve().parent.parent
@@ -83,6 +84,16 @@ third_party_notice = ""
 # 외부 개인정보처리방침 / 이용약관 페이지 URL (비워두면 내장 페이지 사용)
 privacy_url = ""
 terms_url = ""
+
+[umami]
+# Umami (https://umami.is/) 웹 분석 사용 여부 (true로 설정하면 활성화)
+enabled = false
+
+# Umami 스크립트 URL (Umami Cloud 또는 셀프 호스팅 주소)
+script_url = "https://cloud.umami.is/script.js"
+
+# Umami Website ID
+website_id = ""
 
 [email]
 # Resend 호환 이메일 발송/인증 사용 여부 (true로 설정하면 활성화)
@@ -159,6 +170,7 @@ def ensure_config_file() -> Path:
 
 
 _HEX_COLOR_RE = re.compile(r"^#[0-9a-fA-F]{3,8}$")
+_UMAMI_ID_RE = re.compile(r"^[A-Za-z0-9_-]{4,128}$")
 
 
 def _safe_color(value: object, default: str) -> str:
@@ -176,6 +188,24 @@ def _safe_policy_url(value: object) -> str:
     lower = s.lower()
     if lower.startswith("https://") or lower.startswith("http://"):
         return s
+    return ""
+
+
+def _safe_http_url(value: object) -> str:
+    """Allow only absolute http(s) URLs with a host."""
+    s = str(value or "").strip()
+    if not s:
+        return ""
+    parsed = urlsplit(s)
+    if parsed.scheme in ("http", "https") and parsed.netloc:
+        return s
+    return ""
+
+
+def _url_origin(url: str) -> str:
+    parsed = urlsplit(url)
+    if parsed.scheme in ("http", "https") and parsed.netloc:
+        return f"{parsed.scheme}://{parsed.netloc}"
     return ""
 
 
@@ -282,6 +312,7 @@ def get_site_config() -> dict:
     reg = raw.get("registration", {}) if isinstance(raw.get("registration"), dict) else {}
     privacy_raw = raw.get("privacy", {}) if isinstance(raw.get("privacy"), dict) else {}
     policy_raw = raw.get("policy", {}) if isinstance(raw.get("policy"), dict) else {}
+    umami_raw = raw.get("umami", {}) if isinstance(raw.get("umami"), dict) else {}
     email_raw = raw.get("email", {}) if isinstance(raw.get("email"), dict) else {}
     langs_raw = raw.get("languages", {}) if isinstance(raw.get("languages"), dict) else {}
 
@@ -379,6 +410,23 @@ def get_site_config() -> dict:
         ),
     }
 
+    umami_script_url = _safe_http_url(
+        os.environ.get("OJ_UMAMI_SCRIPT_URL")
+        or str(umami_raw.get("script_url", "https://cloud.umami.is/script.js")).strip()
+    )
+    raw_umami_id = (
+        os.environ.get("OJ_UMAMI_WEBSITE_ID") or str(umami_raw.get("website_id", "")).strip()
+    )
+    umami_website_id = raw_umami_id if _UMAMI_ID_RE.match(raw_umami_id) else ""
+    umami_enabled_flag = _env_bool("OJ_UMAMI_ENABLED", bool(umami_raw.get("enabled", False)))
+    umami_active = bool(umami_enabled_flag and umami_script_url and umami_website_id)
+    umami_cfg = {
+        "enabled": umami_active,
+        "script_url": umami_script_url,
+        "website_id": umami_website_id,
+        "origin": _url_origin(umami_script_url) if umami_active else "",
+    }
+
     cfg = {
         "name": name,
         "description": os.environ.get("OJ_SITE_DESCRIPTION", str(site.get("description", "Self-hosted Online Judge"))),
@@ -396,6 +444,7 @@ def get_site_config() -> dict:
             "version": PRIVACY_POLICY_VERSION,
         },
         "policy": policy_cfg,
+        "umami": umami_cfg,
         "email": email_cfg,
         "languages": lang_overrides,
     }
@@ -450,6 +499,10 @@ def get_privacy_config() -> dict:
 
 def get_policy_config() -> dict:
     return get_site_config()["policy"]
+
+
+def get_umami_config() -> dict:
+    return get_site_config()["umami"]
 
 
 def is_privacy_consent_required() -> bool:
