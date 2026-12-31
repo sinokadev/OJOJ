@@ -12,12 +12,10 @@
     </label>
     <label>비밀번호 <input type="password" name="password" minlength="8" maxlength="256" required></label>
     <label>비밀번호 확인 <input type="password" name="password2" minlength="8" maxlength="256" required></label>
-    {% if privacy_consent_required %}
     <label class="checkbox-label" style="margin: 12px 0;">
       <input type="checkbox" name="agree_privacy" value="1" required>
-      <span><a href="{{ policy.privacy_url or '/privacy' }}" target="_blank" rel="noopener noreferrer">개인정보 처리방침</a>에 동의합니다. <span class="muted small">(필수)</span></span>
+      <span>만 14세 이상이며, <a href="{{ policy.terms_url or '/terms' }}" target="_blank" rel="noopener noreferrer">이용약관</a> 및 <a href="{{ policy.privacy_url or '/privacy' }}" target="_blank" rel="noopener noreferrer">개인정보 처리방침</a>에 동의합니다. <span class="muted small">(필수)</span></span>
     </label>
-    {% endif %}
     <button class="btn btn-primary">가입</button>
   </form>
 </div>

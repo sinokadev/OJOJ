@@ -1318,7 +1318,6 @@ def register(
     email_required = bool(
         not first and (ec["require_verification_on_signup"] or ec["require_account_setup"])
     )
-    privacy_required = config.is_privacy_consent_required()
     privacy_agreed = (
         agree_privacy.strip().lower() in ("1", "true", "on", "yes")
         if isinstance(agree_privacy, str)
@@ -1327,8 +1326,8 @@ def register(
     error = None
     if not USERNAME_RE.match(username):
         error = "아이디는 영문/숫자/밑줄 3~20자여야 합니다."
-    elif privacy_required and not privacy_agreed:
-        error = "개인정보 처리방침에 동의해 주세요."
+    elif not privacy_agreed:
+        error = "만 14세 이상 확인 및 이용약관·개인정보 처리방침에 동의해 주세요."
     elif email_required and not email_clean:
         error = "이메일 주소를 입력해 주세요."
     elif email_clean:

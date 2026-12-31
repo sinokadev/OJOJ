@@ -140,6 +140,7 @@ class TestPrivacyPolicy(unittest.TestCase):
             self.assertEqual(priv.status_code, 200)
             self.assertIn(config.PRIVACY_POLICY_VERSION, priv_body)
             self.assertIn("privacy_policy_version", priv_body)
+            self.assertIn("만 14세 이상", priv_body)
             self.assertIn("운영자가 아직 연락처를 설정하지 않았습니다", priv_body)
             self.assertIn("운영자가 아직 운영자 정보를 설정하지 않았습니다", priv_body)
 
@@ -147,6 +148,8 @@ class TestPrivacyPolicy(unittest.TestCase):
             terms_body = terms.body.decode("utf-8")
             self.assertEqual(terms.status_code, 200)
             self.assertIn("submit_ban_until", terms_body)
+            self.assertIn("만 14세 이상", terms_body)
+            self.assertIn("만 14세 미만인 경우 원칙적으로 가입 및 이용이 제한", terms_body)
             self.assertIn("운영자가 아직 연락처를 설정하지 않았습니다", terms_body)
         finally:
             conn.close()
@@ -333,6 +336,13 @@ terms_url = "https://example.org/terms"
     def test_login_and_register_consent_flow(self) -> None:
         conn = db.open_session()
         try:
+            reg_form = web_routes.register_form(_make_request(path="/register"), conn=conn)
+            reg_html = reg_form.body.decode("utf-8")
+            self.assertIn("만 14세 이상이며,", reg_html)
+            self.assertIn('href="/terms"', reg_html)
+            self.assertIn('href="/privacy"', reg_html)
+            self.assertIn('name="agree_privacy" value="1" required', reg_html)
+
             bad_req = _make_request(method="POST", path="/register")
             bad = web_routes.register(
                 bad_req,
@@ -344,6 +354,7 @@ terms_url = "https://example.org/terms"
                 conn=conn,
             )
             self.assertEqual(bad.status_code, 200)
+            self.assertIn("만 14세 이상 확인 및 이용약관·개인정보 처리방침에 동의해 주세요.", bad.body.decode("utf-8"))
             self.assertIsNone(conn.query(User).filter(User.username == "newuser").first())
 
             ok_req = _make_request(method="POST", path="/register")
