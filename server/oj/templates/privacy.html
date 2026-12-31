@@ -1,0 +1,23 @@
+{% extends "base.html" %}
+{% block title %}개인정보 처리방침 - {{ site_name }}{% endblock %}
+{% block content %}
+<div class="page-head">
+  <h1>개인정보 처리방침</h1>
+  {% if user %}
+    {% if user.privacy_policy_version == privacy_version %}
+      <span class="tag tag-ac">현재 버전 동의 완료{% if user.privacy_policy_agreed_at %} ({{ user.privacy_policy_agreed_at }}){% endif %}</span>
+    {% else %}
+      <span class="tag">미동의</span>
+    {% endif %}
+  {% endif %}
+</div>
+
+{% include "_privacy_content.html" %}
+
+{% if user and privacy_consent_required and user.privacy_policy_version != privacy_version %}
+<div class="flash flash-info" style="margin-top: 24px;">
+  아직 현재 버전({{ privacy_version }})의 개인정보 처리방침에 동의하지 않았습니다.
+  <a href="/privacy/consent" style="margin-left: 8px; font-weight: 600;">동의 페이지로 이동</a>
+</div>
+{% endif %}
+{% endblock %}

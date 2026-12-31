@@ -15,7 +15,15 @@ from starlette.middleware.sessions import SessionMiddleware
 
 from . import config, db
 from .routes import admin, board, judgehost_api, sources, web
-from .security import AdminRequired, LoginRequired, current_user, get_csrf_token, safe_next_url, user_needs_account_setup
+from .security import (
+    AdminRequired,
+    LoginRequired,
+    current_user,
+    get_csrf_token,
+    safe_next_url,
+    user_needs_account_setup,
+    user_needs_privacy_consent,
+)
 from .templating import templates
 
 
@@ -57,8 +65,25 @@ _SETUP_EXEMPT_PREFIXES = (
     "/login",
     "/logout",
     "/register",
+    "/privacy",
+    "/privacy/consent",
+    "/terms",
     "/settings/setup",
     "/settings/password",
+    "/verify-email",
+    "/forgot-password",
+    "/reset-password",
+)
+
+_PRIVACY_EXEMPT_PREFIXES = (
+    "/static/",
+    "/api/",
+    "/login",
+    "/logout",
+    "/register",
+    "/privacy",
+    "/privacy/consent",
+    "/terms",
     "/verify-email",
     "/forgot-password",
     "/reset-password",
@@ -69,6 +94,12 @@ def _is_setup_exempt(path: str) -> bool:
     if path == "/api" or path == "/favicon.ico":
         return True
     return any(path == p or path.startswith(p) for p in _SETUP_EXEMPT_PREFIXES)
+
+
+def _is_privacy_exempt(path: str) -> bool:
+    if path == "/api" or path == "/favicon.ico":
+        return True
+    return any(path == p or path.startswith(p) for p in _PRIVACY_EXEMPT_PREFIXES)
 
 
 def _is_internal_client(request: Request) -> bool:
@@ -115,18 +146,24 @@ def create_app() -> FastAPI:
 
         if (
             request.method == "GET"
-            and config.is_account_setup_required()
-            and not _is_setup_exempt(path)
+            and (config.is_account_setup_required() or config.is_privacy_consent_required())
             and "session" in request.scope
             and request.session.get("uid")
         ):
-            session = db.open_session()
-            try:
-                user = current_user(request, session)
-            finally:
-                session.close()
-            if user_needs_account_setup(user):
-                return RedirectResponse("/settings/setup", status_code=303)
+            need_setup_check = config.is_account_setup_required() and not _is_setup_exempt(path)
+            need_privacy_check = config.is_privacy_consent_required() and not _is_privacy_exempt(path)
+            if need_setup_check or need_privacy_check:
+                session = db.open_session()
+                try:
+                    user = current_user(request, session)
+                finally:
+                    session.close()
+                if need_setup_check and user_needs_account_setup(user):
+                    return RedirectResponse("/settings/setup", status_code=303)
+                if need_privacy_check and user_needs_privacy_consent(user):
+                    next_target = path + (f"?{request.url.query}" if request.url.query else "")
+                    safe_next = quote(safe_next_url(next_target), safe="")
+                    return RedirectResponse(f"/privacy/consent?next={safe_next}", status_code=303)
 
         response = await call_next(request)
         response.headers.setdefault("X-Content-Type-Options", "nosniff")
@@ -185,6 +222,7 @@ def _error_page(request: Request, status: int, message: str):
             "flashes": [],
             "site": site,
             "site_name": site["name"],
+            "policy": site["policy"],
             "csrf_token": csrf_token,
         },
         status_code=status,

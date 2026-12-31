@@ -304,6 +304,14 @@ def _m020_email_verification(session: Session) -> None:
     )
 
 
+def _m021_privacy_policy_consent(session: Session) -> None:
+    cols = _table_columns(session, "users")
+    if "privacy_policy_version" not in cols:
+        session.execute(text("ALTER TABLE users ADD COLUMN privacy_policy_version TEXT NOT NULL DEFAULT ''"))
+    if "privacy_policy_agreed_at" not in cols:
+        session.execute(text("ALTER TABLE users ADD COLUMN privacy_policy_agreed_at TEXT DEFAULT NULL"))
+
+
 MIGRATIONS: list[tuple[str, str, Callable[[Session], None]]] = [
     ("001", "user_profile_columns", _m001_user_profile_columns),
     ("002", "problem_category_and_special_judge", _m002_problem_category_and_special_judge),
@@ -325,6 +333,7 @@ MIGRATIONS: list[tuple[str, str, Callable[[Session], None]]] = [
     ("018", "user_restrictions_sync", _m018_user_restrictions_sync),
     ("019", "board_comments", _m019_board_comments),
     ("020", "email_verification", _m020_email_verification),
+    ("021", "privacy_policy_consent", _m021_privacy_policy_consent),
 ]
 
 

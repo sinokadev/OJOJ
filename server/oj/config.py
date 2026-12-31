@@ -52,6 +52,38 @@ timezone = "Asia/Seoul"
 # 신규 회원가입 허용 여부 (false로 설정하면 기존 계정 로그인만 가능)
 allow = true
 
+[privacy]
+# 개인정보 처리방침 변경 시 미동의 로그인 사용자의 동의 화면 리다이렉트 및 회원가입 동의 필수 여부
+require_consent = true
+
+[policy]
+# 운영자(관리자) 이름 또는 조직명 (비워두면 기본 안내 문구 표시)
+operator_name = ""
+
+# 개인정보 문의 및 삭제 요청 연락처 이메일 (비워두면 기본 안내 문구 표시)
+contact_email = ""
+
+# 개인정보 및 접속 로그 보유·파기 기간 (비워두면 기본 안내 문구 표시)
+data_retention_period = ""
+
+# 서버 위치 또는 관할 국가/법률 기준 (예: "대한민국", 비워두면 기본 안내 문구 표시)
+jurisdiction = ""
+
+# 시행일자 / 최종 수정일 (비워두면 내장 기본 버전 사용, 예: "2027-01-01")
+updated_at = ""
+
+# 외부 서비스/서드파티 연동 고지 여부
+use_cloudflare = false
+use_oauth = false
+use_analytics = false
+
+# 추가 서드파티 연동 안내 문구 (선택, 자유 텍스트)
+third_party_notice = ""
+
+# 외부 개인정보처리방침 / 이용약관 페이지 URL (비워두면 내장 페이지 사용)
+privacy_url = ""
+terms_url = ""
+
 [email]
 # Resend 호환 이메일 발송/인증 사용 여부 (true로 설정하면 활성화)
 enabled = false
@@ -132,6 +164,19 @@ _HEX_COLOR_RE = re.compile(r"^#[0-9a-fA-F]{3,8}$")
 def _safe_color(value: object, default: str) -> str:
     s = str(value or "").strip()
     return s if _HEX_COLOR_RE.match(s) else default
+
+
+def _safe_policy_url(value: object) -> str:
+    """Allow only http(s) URLs or single-leading-slash relative paths for custom policy links."""
+    s = str(value or "").strip()
+    if not s:
+        return ""
+    if s.startswith("/") and not s.startswith("//") and not s.startswith("/\\"):
+        return s
+    lower = s.lower()
+    if lower.startswith("https://") or lower.startswith("http://"):
+        return s
+    return ""
 
 
 def _env_bool(name: str, default: bool) -> bool:
@@ -235,6 +280,8 @@ def get_site_config() -> dict:
 
     site = raw.get("site", {}) if isinstance(raw.get("site"), dict) else {}
     reg = raw.get("registration", {}) if isinstance(raw.get("registration"), dict) else {}
+    privacy_raw = raw.get("privacy", {}) if isinstance(raw.get("privacy"), dict) else {}
+    policy_raw = raw.get("policy", {}) if isinstance(raw.get("policy"), dict) else {}
     email_raw = raw.get("email", {}) if isinstance(raw.get("email"), dict) else {}
     langs_raw = raw.get("languages", {}) if isinstance(raw.get("languages"), dict) else {}
 
@@ -288,6 +335,50 @@ def get_site_config() -> dict:
         "blocked_addresses": _normalize_str_list(email_raw.get("blocked_addresses")),
     }
 
+    policy_updated_at = (
+        os.environ.get("OJ_POLICY_UPDATED_AT")
+        or str(policy_raw.get("updated_at", "")).strip()
+        or PRIVACY_POLICY_VERSION
+    )
+    policy_cfg = {
+        "operator_name": (
+            os.environ.get("OJ_OPERATOR_NAME") or str(policy_raw.get("operator_name", "")).strip()
+        ),
+        "contact_email": (
+            os.environ.get("OJ_CONTACT_EMAIL") or str(policy_raw.get("contact_email", "")).strip()
+        ),
+        "data_retention_period": (
+            os.environ.get("OJ_DATA_RETENTION_PERIOD")
+            or str(policy_raw.get("data_retention_period", "")).strip()
+        ),
+        "jurisdiction": (
+            os.environ.get("OJ_JURISDICTION") or str(policy_raw.get("jurisdiction", "")).strip()
+        ),
+        "updated_at": policy_updated_at,
+        "use_cloudflare": _env_bool(
+            "OJ_POLICY_USE_CLOUDFLARE",
+            bool(policy_raw.get("use_cloudflare", False)),
+        ),
+        "use_oauth": _env_bool(
+            "OJ_POLICY_USE_OAUTH",
+            bool(policy_raw.get("use_oauth", False)),
+        ),
+        "use_analytics": _env_bool(
+            "OJ_POLICY_USE_ANALYTICS",
+            bool(policy_raw.get("use_analytics", False)),
+        ),
+        "third_party_notice": (
+            os.environ.get("OJ_THIRD_PARTY_NOTICE")
+            or str(policy_raw.get("third_party_notice", "")).strip()
+        ),
+        "privacy_url": _safe_policy_url(
+            os.environ.get("OJ_PRIVACY_URL") or policy_raw.get("privacy_url", "")
+        ),
+        "terms_url": _safe_policy_url(
+            os.environ.get("OJ_TERMS_URL") or policy_raw.get("terms_url", "")
+        ),
+    }
+
     cfg = {
         "name": name,
         "description": os.environ.get("OJ_SITE_DESCRIPTION", str(site.get("description", "Self-hosted Online Judge"))),
@@ -297,6 +388,14 @@ def get_site_config() -> dict:
         "header_bg": _safe_color(os.environ.get("OJ_HEADER_BG", site.get("header_bg", "#1f2328")), "#1f2328"),
         "timezone": os.environ.get("OJ_TIMEZONE") or str(site.get("timezone", "")).strip() or os.environ.get("TZ") or "Asia/Seoul",
         "allow_register": _env_bool("OJ_ALLOW_REGISTER", bool(reg.get("allow", True))),
+        "privacy": {
+            "require_consent": _env_bool(
+                "OJ_REQUIRE_PRIVACY_CONSENT",
+                bool(privacy_raw.get("require_consent", True)),
+            ),
+            "version": PRIVACY_POLICY_VERSION,
+        },
+        "policy": policy_cfg,
         "email": email_cfg,
         "languages": lang_overrides,
     }
@@ -340,6 +439,21 @@ def is_email_verification_required() -> bool:
 def is_account_setup_required() -> bool:
     ec = get_email_config()
     return bool(ec["require_account_setup"])
+
+
+PRIVACY_POLICY_VERSION = "2027-01-01"
+
+
+def get_privacy_config() -> dict:
+    return get_site_config()["privacy"]
+
+
+def get_policy_config() -> dict:
+    return get_site_config()["policy"]
+
+
+def is_privacy_consent_required() -> bool:
+    return bool(get_privacy_config()["require_consent"])
 
 
 def is_email_allowed(email: str) -> tuple[bool, str | None]:

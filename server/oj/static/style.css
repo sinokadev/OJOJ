@@ -1517,6 +1517,40 @@ label.check {
   cursor: pointer;
 }
 
+/* Privacy policy & consent */
+.privacy-doc {
+  font-size: 14px;
+  line-height: 1.7;
+}
+.privacy-consent-box {
+  max-height: 460px;
+  overflow-y: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  padding: var(--sp-4) var(--sp-5);
+  background: var(--bg);
+  margin: var(--sp-4) 0;
+}
+.privacy-consent-actions label.checkbox-label {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-2);
+  font-weight: 500;
+  cursor: pointer;
+}
+.auth-box label.checkbox-label {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: var(--sp-2);
+  font-weight: 500;
+  cursor: pointer;
+}
+.auth-box label.checkbox-label input[type="checkbox"] {
+  width: auto;
+  margin: 0;
+}
+
 /* Responsive */
 @media (max-width: 720px) {
   .container { padding: 0 var(--sp-4); }

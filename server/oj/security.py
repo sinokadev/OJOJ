@@ -147,7 +147,18 @@ def current_user(request: Request, db: Session) -> dict | None:
         "submit_ban_until": user.submit_ban_until,
         "submit_banned": int(user.submit_banned or 0),
         "login_banned": int(user.login_banned or 0),
+        "privacy_policy_version": user.privacy_policy_version or "",
+        "privacy_policy_agreed_at": user.privacy_policy_agreed_at,
     }
+
+
+def user_needs_privacy_consent(user: dict | None) -> bool:
+    """Return True if privacy consent is enabled and the user has not agreed to the current version."""
+    if not user:
+        return False
+    if not config.is_privacy_consent_required():
+        return False
+    return (user.get("privacy_policy_version") or "").strip() != config.PRIVACY_POLICY_VERSION
 
 
 def user_needs_account_setup(user: dict | None) -> bool:

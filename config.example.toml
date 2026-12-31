@@ -1,0 +1,96 @@
+# OJOJ 사이트 설정 파일 예시
+# data/config.toml 로 복사하여 사용하세요.
+# 이 파일을 수정하면 서버를 재시작하지 않아도 바로 반영됩니다.
+
+[site]
+# 사이트 이름 (상단 네비게이션, 브라우저 탭 제목, 약관의 서비스명)
+name = "OJOJ"
+
+# 사이트 설명 (<meta name="description">)
+description = "Self-hosted Online Judge"
+
+# 하단 푸터 문구
+footer = "OJOJ · self-hosted online judge"
+
+# 상단 공지 배너 (비워두면 표시하지 않음)
+announcement = ""
+
+# 포인트 색상 (링크, 버튼, 제목 밑줄 등)
+accent_color = "#0d6efd"
+
+# 상단 헤더 배경색
+header_bg = "#1f2328"
+
+# 시간대 (예: "Asia/Seoul", "UTC")
+timezone = "Asia/Seoul"
+
+[registration]
+# 신규 회원가입 허용 여부 (false로 설정하면 기존 계정 로그인만 가능)
+allow = true
+
+[privacy]
+# 개인정보 처리방침 변경 시 미동의 로그인 사용자의 동의 화면 리다이렉트 및 회원가입 동의 필수 여부
+require_consent = true
+
+[policy]
+# 운영자(관리자) 이름 또는 조직명 (비워두면 기본 안내 문구 표시)
+operator_name = ""
+
+# 개인정보 관련 문의 및 삭제 요청을 받을 연락처 이메일 (비워두면 기본 안내 문구 표시)
+contact_email = ""
+
+# 개인정보 및 접속 로그 보유·파기 기간 안내 (예: "회원 탈퇴 시까지 (접속 로그 3개월)", 비워두면 기본 안내 문구 표시)
+data_retention_period = ""
+
+# 서버 위치 또는 관할 국가/법률 기준 (예: "대한민국", 비워두면 기본 안내 문구 표시)
+jurisdiction = ""
+
+# 시행일자 / 최종 수정일 (비워두면 내장 기본 버전 사용, 예: "2027-01-01")
+updated_at = ""
+
+# 외부 서비스/서드파티 연동 고지 토글 (실제 사용 시 true로 설정)
+use_cloudflare = false
+use_oauth = false
+use_analytics = false
+
+# 추가 서드파티 연동/위탁 안내 문구 (선택, 자유 텍스트)
+third_party_notice = ""
+
+# 외부 개인정보처리방침 / 이용약관 페이지로 연결할 커스텀 URL (선택)
+# 값이 있으면 해당 URL로 연결하고, 비워두면 내장 템플릿 페이지를 렌더링합니다.
+privacy_url = ""
+terms_url = ""
+
+[email]
+# Resend 호환 이메일 발송/인증 사용 여부 (true로 설정하면 활성화)
+enabled = false
+
+# Resend 호환 API 기본 URL (기본값: "https://api.resend.com")
+api_base_url = "https://api.resend.com"
+
+# API 키 (보안상 환경변수 OJ_RESEND_API_KEY 사용 권장)
+api_key = ""
+
+# 발신자 이메일 주소 (예: "OJOJ <noreply@example.com>")
+from_address = ""
+
+# 이메일 인증/재설정 링크에 사용할 사이트 기본 URL (예: "https://oj.example.com")
+public_base_url = ""
+
+# 회원가입 시 이메일 인증 필수 여부 (email.enabled = true일 때 적용)
+require_verification_on_signup = false
+
+# 이메일/비밀번호가 미설정(또는 미인증)인 유저 로그인 시 설정 페이지로 리다이렉트 여부
+require_account_setup = false
+
+# 허용할 이메일 도메인 목록 (비어 있으면 전체 허용, 예: ["school.ac.kr", "example.com"])
+allowed_domains = []
+
+# 허용할 특정 이메일 주소 목록 (예: ["admin@other.com"])
+allowed_addresses = []
+
+# 차단할 이메일 도메인 목록 (예: ["spam.example"])
+blocked_domains = []
+
+# 차단할 특정 이메일 주소 목록
+blocked_addresses = []

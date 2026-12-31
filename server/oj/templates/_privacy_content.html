@@ -1,0 +1,149 @@
+<div class="privacy-doc markdown-body">
+  <p class="muted small">
+    시행일 및 최종 수정일: <strong>{{ policy.updated_at }}</strong>
+    {% if policy.updated_at != privacy_version %}
+      (동의 기준 버전: <strong>{{ privacy_version }}</strong>)
+    {% endif %}
+  </p>
+
+  <p>
+    <strong>{{ site_name }}</strong>(운영자:
+    {% if policy.operator_name %}<strong>{{ policy.operator_name }}</strong>{% else %}<span class="muted">운영자가 아직 운영자 정보를 설정하지 않았습니다</span>{% endif %},
+    이하 "서비스")는 이용자의 개인정보를 중요하게 생각하며,
+    {% if policy.jurisdiction %}<strong>{{ policy.jurisdiction }}</strong>의 관련 법령{% else %}적용 가능한 관련 법령{% endif %}을 준수합니다.
+    본 개인정보 처리방침은 서비스가 어떤 정보를 수집하고, 어떻게 이용·보관·보호하는지 안내합니다.
+  </p>
+
+  <h2>1. 수집하는 개인정보 항목 및 저장 구조</h2>
+  <p>서비스는 회원가입, 문제 제출 및 채점, 게시판 이용, 이메일 인증·비밀번호 재설정 기능을 제공하기 위해 아래 정보를 데이터베이스에 저장합니다.</p>
+  <table class="table">
+    <thead>
+      <tr>
+        <th>구분 (테이블)</th>
+        <th>수집·저장 항목</th>
+        <th>필수/선택</th>
+        <th>수집 목적</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td>회원 정보 (<code>users</code>)</td>
+        <td>아이디(<code>username</code>), 비밀번호 해시(<code>password_hash</code> — SHA-256 사전 해시 후 bcrypt 암호화), 관리자 여부(<code>is_admin</code>), 가입 일시(<code>created_at</code>)</td>
+        <td>필수</td>
+        <td>계정 식별, 로그인 인증, 권한 관리</td>
+      </tr>
+      <tr>
+        <td>계정·프로필 (<code>users</code>)</td>
+        <td>이메일 주소(<code>email</code>), 이메일 인증 여부 및 인증 일시(<code>email_verified</code>, <code>email_verified_at</code>), 자기소개(<code>bio</code>)</td>
+        <td>선택 (운영 설정에 따라 이메일 필수)</td>
+        <td>이메일 인증, 비밀번호 재설정, 프로필 표시, Gravatar 아바타 조회</td>
+      </tr>
+      <tr>
+        <td>이용 제한 (<code>users</code>)</td>
+        <td>제출 제한 만료 일시(<code>submit_ban_until</code>), 무기한 제출 제한 여부(<code>submit_banned</code>), 로그인 제한 여부(<code>login_banned</code>)</td>
+        <td>자동(관리자 조치 시)</td>
+        <td>서비스 부정 이용 방지 및 운영 정책 집행</td>
+      </tr>
+      <tr>
+        <td>약관 동의 (<code>users</code>)</td>
+        <td>동의한 개인정보 처리방침 버전(<code>privacy_policy_version</code>), 동의 일시(<code>privacy_policy_agreed_at</code>)</td>
+        <td>필수 (동의 기능 활성화 시)</td>
+        <td>개인정보 처리방침 동의 이력 관리 및 개정 시 재동의 확인</td>
+      </tr>
+      <tr>
+        <td>제출 기록 (<code>submissions</code>)</td>
+        <td>문제 번호(<code>problem_id</code>), 사용자(<code>user_id</code>), 언어(<code>language</code>), 소스 코드(<code>source</code>), 코드 길이(<code>code_length</code>), 채점 결과(<code>result</code>), 실행 시간(<code>time_ms</code>), 메모리 사용량(<code>memory_kb</code>), 제출·채점 일시(<code>submitted_at</code>, <code>judged_at</code>)</td>
+        <td>서비스 이용 시 생성</td>
+        <td>코드 채점, 채점 현황 및 풀이 기록 제공, 통계 산출</td>
+      </tr>
+      <tr>
+        <td>게시판 활동 (<code>board_posts</code>, <code>board_comments</code>, <code>board_post_likes</code>)</td>
+        <td>게시글 제목·내용, 댓글 내용, 관련 문제 번호, 좋아요 기록, 작성·수정 일시</td>
+        <td>서비스 이용 시 생성</td>
+        <td>커뮤니티 게시판 제공 및 이용자 소통</td>
+      </tr>
+      <tr>
+        <td>이메일 토큰 (<code>email_tokens</code>)</td>
+        <td>사용자(<code>user_id</code>), 이메일 주소(<code>email</code>), 목적(<code>purpose</code>), 토큰 해시(<code>token_hash</code>), 만료·사용·생성 일시(<code>expires_at</code>, <code>used_at</code>, <code>created_at</code>)</td>
+        <td>기능 이용 시 생성</td>
+        <td>이메일 소유 확인 및 비밀번호 재설정 링크 검증</td>
+      </tr>
+    </tbody>
+  </table>
+
+  <h3>데이터베이스에 영구 저장하지 않는 일시 정보</h3>
+  <ul>
+    <li><strong>클라이언트 IP 주소</strong>: 로그인·회원가입·제출·이메일 재발송·비밀번호 재설정 등의 남용 방지(레이트 리미팅)를 위해 서버 메모리 내에서 일시적으로만 사용하며, 데이터베이스에는 저장하지 않습니다.</li>
+    <li><strong>세션 쿠키 (<code>ojoj_session</code>)</strong>: 로그인 상태 유지, CSRF 방지 토큰, 플래시 메시지, 최근 제출 언어(<code>last_language</code>)를 위해 서명된 HttpOnly 쿠키(유효기간 30일, SameSite=Lax)를 사용합니다.</li>
+  </ul>
+
+  <h2>2. 개인정보의 이용 목적</h2>
+  <ul>
+    <li>회원 가입, 본인 확인, 로그인 유지 및 계정 관리</li>
+    <li>알고리즘 문제 제출·채점, 풀이 통계 및 스트릭(연속 풀이 기록) 제공</li>
+    <li>게시판 글·댓글·좋아요 등 커뮤니티 기능 제공</li>
+    <li>이메일 인증 및 비밀번호 재설정 안내 발송 (운영자가 이메일 기능을 활성화한 경우)</li>
+    <li>부정 이용 방지, 서비스 보안 유지 및 이용 제한 집행</li>
+    <li>개인정보 처리방침 변경 시 고지 및 동의 이력 관리</li>
+  </ul>
+
+  <h2>3. 개인정보의 보유 및 파기 기간</h2>
+  <ul>
+    {% if policy.data_retention_period %}
+    <li><strong>운영자 지정 보유·파기 기간</strong>: {{ policy.data_retention_period }}</li>
+    {% else %}
+    <li><strong>운영자 지정 보유·파기 기간</strong>: <span class="muted">운영자가 아직 보유·파기 기간을 설정하지 않았습니다.</span></li>
+    {% endif %}
+    <li>기본적으로 회원 정보, 제출 기록, 게시판 활동 및 동의 기록은 <strong>회원 탈퇴 또는 관리자 삭제 시까지</strong> 보유합니다.</li>
+    <li>회원 계정이 삭제되면 데이터베이스 외래 키(<code>ON DELETE CASCADE</code>)에 따라 해당 사용자의 제출 기록, 게시글, 댓글, 좋아요, 이메일 토큰이 함께 삭제됩니다.</li>
+    <li>이메일 인증 및 비밀번호 재설정 토큰은 만료 또는 사용 완료 시 무효화됩니다.</li>
+    <li>세션 쿠키는 로그아웃 시 즉시 파기되며, 최대 30일 후 만료됩니다.</li>
+  </ul>
+
+  <h2>4. 외부 서비스 및 서드파티 연동 고지</h2>
+  <p>서비스는 원활한 기능 제공을 위해 아래 외부 서비스를 이용할 수 있습니다. 이외에 이용자의 개인정보를 제3자에게 판매하거나 임의로 제공하지 않습니다.</p>
+  <ul>
+    <li><strong>Gravatar (Automattic Inc.)</strong>: 프로필 아바타 표시를 위해 이메일 주소(또는 아이디)의 SHA-256 해시값을 이용해 아바타 이미지를 조회합니다. 이메일 원문은 전송되지 않습니다.</li>
+    <li><strong>이메일 발송 API (Resend 호환 서비스)</strong>: {% if site.email.enabled %}현재 활성화되어 있으며, 이메일 인증 및 비밀번호 재설정 메일 발송을 위해 이메일 주소와 아이디가 발송 서버로 전달됩니다.{% else %}현재 비활성화되어 있습니다. 운영자가 활성화하는 경우 이메일 인증 및 비밀번호 재설정 메일 발송을 위해 사용됩니다.{% endif %}</li>
+    <li><strong>정적 리소스 CDN (jsDelivr)</strong>: 수식 렌더링(KaTeX), 코드 하이라이팅(highlight.js), 마크다운 스타일(github-markdown-css) 로드를 위해 브라우저가 CDN에 접속할 수 있습니다.</li>
+    {% if policy.use_cloudflare %}
+    <li><strong>Cloudflare</strong>: 보안, DDoS 방어, DNS/프록시 전송 과정에서 접속 IP 주소 및 요청 메타데이터가 Cloudflare를 경유하여 처리될 수 있습니다.</li>
+    {% endif %}
+    {% if policy.use_oauth %}
+    <li><strong>OAuth 로그인 연동</strong>: 외부 계정 인증을 위해 사용자가 선택한 OAuth 제공자로부터 식별자 및 기본 프로필 정보가 전달될 수 있습니다.</li>
+    {% endif %}
+    {% if policy.use_analytics %}
+    <li><strong>웹 분석 도구</strong>: 서비스 개선 및 통계 분석을 위해 방문·이용 통계 정보가 수집될 수 있습니다.</li>
+    {% endif %}
+    {% if policy.third_party_notice %}
+    <li><strong>추가 연동 안내</strong>: {{ policy.third_party_notice }}</li>
+    {% endif %}
+  </ul>
+
+  <h2>5. 이용자의 권리</h2>
+  <ul>
+    <li>이용자는 언제든지 <a href="/settings/profile">프로필 설정</a> 페이지에서 이메일 주소 및 자기소개를 조회·수정할 수 있습니다.</li>
+    <li>이용자는 비밀번호를 변경하거나 (이메일 기능 활성화 시) 비밀번호 재설정을 요청할 수 있습니다.</li>
+    <li>계정 삭제 및 개인정보 파기, 처리 정지, 열람 요청은 아래 운영자 연락처로 문의해 주세요.</li>
+  </ul>
+
+  <h2>6. 개인정보의 안전성 확보 조치</h2>
+  <ul>
+    <li>비밀번호는 SHA-256 사전 해시 후 솔트(Salt)가 적용된 bcrypt 알고리즘으로 단방향 암호화하여 저장합니다.</li>
+    <li>이메일 인증·비밀번호 재설정 토큰은 원문이 아닌 해시값만 데이터베이스에 저장합니다.</li>
+    <li>비밀번호 변경 시 기존 세션 서명 검증을 통해 다른 세션을 자동으로 무효화합니다.</li>
+    <li>CSRF 토큰 검증, 레이트 리미팅, HttpOnly/SameSite 쿠키 및 보안 HTTP 헤더(CSP 등)를 적용합니다.</li>
+  </ul>
+
+  <h2>7. 운영자 및 문의처 / 관할 기준</h2>
+  <ul>
+    <li><strong>운영자(관리자)</strong>: {% if policy.operator_name %}{{ policy.operator_name }}{% else %}<span class="muted">운영자가 아직 운영자 정보를 설정하지 않았습니다.</span>{% endif %}</li>
+    <li><strong>문의 및 삭제 요청 연락처</strong>: {% if policy.contact_email %}<a href="mailto:{{ policy.contact_email }}">{{ policy.contact_email }}</a>{% else %}<span class="muted">운영자가 아직 연락처를 설정하지 않았습니다.</span>{% endif %}</li>
+    <li><strong>서버 위치 / 관할 법률 기준</strong>: {% if policy.jurisdiction %}{{ policy.jurisdiction }}{% else %}<span class="muted">운영자가 아직 관할 국가/법률 기준을 설정하지 않았습니다.</span>{% endif %}</li>
+  </ul>
+
+  <h2>8. 개인정보 처리방침 변경 이력</h2>
+  <ul>
+    <li><strong>2027-01-01</strong>: 개인정보 처리방침 최초 제정, 셀프 호스팅 설정 분리 및 동의 버전 관리(<code>users.privacy_policy_version</code>, <code>users.privacy_policy_agreed_at</code>) 도입.</li>
+  </ul>
+</div>

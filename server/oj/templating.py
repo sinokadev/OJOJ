@@ -154,4 +154,7 @@ def render(request: Request, db: Session, name: str, status_code: int = 200, **c
     ctx["server_now_ms"] = int(time.time() * 1000)
     ctx["server_now_display"] = server_dt.strftime("%Y-%m-%d %H:%M:%S")
     ctx["server_tz"] = site["timezone"]
+    ctx.setdefault("privacy_version", config.PRIVACY_POLICY_VERSION)
+    ctx.setdefault("privacy_consent_required", config.is_privacy_consent_required())
+    ctx.setdefault("policy", site["policy"])
     return templates.TemplateResponse(request, name, ctx, status_code=status_code)

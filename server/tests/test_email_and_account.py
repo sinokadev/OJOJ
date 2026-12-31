@@ -203,6 +203,7 @@ allowed_domains = ["school.ac.kr"]
                     email="bob@school.ac.kr",
                     password="password123",
                     password2="password123",
+                    agree_privacy="1",
                     conn=conn,
                 )
                 self.assertEqual(resp3.status_code, 303)

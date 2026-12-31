@@ -1,0 +1,33 @@
+{% extends "base.html" %}
+{% block title %}개인정보 처리방침 동의 - {{ site_name }}{% endblock %}
+{% block content %}
+<div class="page-head">
+  <h1>개인정보 처리방침 동의가 필요합니다</h1>
+</div>
+
+<div class="flash flash-info">
+  개인정보 처리방침이 시행되었거나 업데이트되었습니다 (버전: <strong>{{ privacy_version }}</strong>).
+  서비스를 계속 이용하려면 아래 내용을 확인하고 동의해 주세요.
+</div>
+
+<div class="privacy-consent-box">
+  {% include "_privacy_content.html" %}
+</div>
+
+<form method="post" action="/privacy/consent" class="privacy-consent-actions">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  <input type="hidden" name="next" value="{{ next }}">
+  <label class="checkbox-label">
+    <input type="checkbox" name="agree" value="1" required>
+    <span>위 개인정보 처리방침(버전 {{ privacy_version }})의 내용을 확인하였으며 이에 동의합니다.</span>
+  </label>
+  <div class="actions" style="margin-top: 12px;">
+    <button class="btn btn-primary" type="submit">동의하고 계속하기</button>
+  </div>
+</form>
+
+<form method="post" action="/logout" style="margin-top: 12px;">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  <button class="btn small" type="submit">로그아웃</button>
+</form>
+{% endblock %}

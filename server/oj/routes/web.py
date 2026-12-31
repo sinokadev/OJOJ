@@ -31,6 +31,7 @@ from ..security import (
     require_user,
     safe_next_url,
     user_needs_account_setup,
+    user_needs_privacy_consent,
     verify_csrf,
     verify_password,
 )
@@ -1264,10 +1265,14 @@ def login(
         "email": user_obj.email or "",
         "email_verified": int(user_obj.email_verified or 0),
         "has_password": bool((pw_hash or "").strip()),
+        "privacy_policy_version": user_obj.privacy_policy_version or "",
     }
     if user_needs_account_setup(user_info):
         flash(request, "계속 이용하려면 이메일 및 비밀번호 설정(또는 인증)을 완료해 주세요.", "info")
         return RedirectResponse("/settings/setup", status_code=303)
+    if user_needs_privacy_consent(user_info):
+        safe_target = quote(_safe_next(next), safe="")
+        return RedirectResponse(f"/privacy/consent?next={safe_target}", status_code=303)
     return RedirectResponse(_safe_next(next), status_code=303)
 
 
@@ -1303,6 +1308,7 @@ def register(
     email: str = Form(""),
     password: str = Form(...),
     password2: str = Form(...),
+    agree_privacy: str = Form(""),
     conn: Session = Depends(get_db),
 ):
     ratelimit.check_rate_limit("register", ratelimit.client_ip(request), limit=10, window_seconds=3600)
@@ -1315,9 +1321,17 @@ def register(
     email_required = bool(
         not first and (ec["require_verification_on_signup"] or ec["require_account_setup"])
     )
+    privacy_required = config.is_privacy_consent_required()
+    privacy_agreed = (
+        agree_privacy.strip().lower() in ("1", "true", "on", "yes")
+        if isinstance(agree_privacy, str)
+        else False
+    )
     error = None
     if not USERNAME_RE.match(username):
         error = "아이디는 영문/숫자/밑줄 3~20자여야 합니다."
+    elif privacy_required and not privacy_agreed:
+        error = "개인정보 처리방침에 동의해 주세요."
     elif email_required and not email_clean:
         error = "이메일 주소를 입력해 주세요."
     elif email_clean:
@@ -1359,6 +1373,8 @@ def register(
                 email=email_clean,
                 email_verified=0,
                 is_admin=1 if first else 0,
+                privacy_policy_version=config.PRIVACY_POLICY_VERSION if privacy_agreed else "",
+                privacy_policy_agreed_at=now() if privacy_agreed else None,
                 created_at=now(),
             )
             conn.add(u)
@@ -1524,3 +1540,53 @@ def reset_password_submit(
         u.password_hash = pw_hash
     flash(request, "비밀번호가 재설정되었습니다. 새 비밀번호로 로그인해 주세요.", "success")
     return RedirectResponse("/login", status_code=303)
+
+
+# --------------------------------------------------------------------------- privacy policy
+
+
+@router.get("/privacy")
+def privacy_policy(request: Request, conn: Session = Depends(get_db)):
+    custom_url = config.get_policy_config()["privacy_url"]
+    if custom_url:
+        return RedirectResponse(custom_url, status_code=302)
+    return render(request, conn, "privacy.html")
+
+
+@router.get("/terms")
+def terms_of_service(request: Request, conn: Session = Depends(get_db)):
+    custom_url = config.get_policy_config()["terms_url"]
+    if custom_url:
+        return RedirectResponse(custom_url, status_code=302)
+    return render(request, conn, "terms.html")
+
+
+@router.get("/privacy/consent")
+def privacy_consent_form(request: Request, next: str = "/", conn: Session = Depends(get_db)):
+    me = require_user(request, conn)
+    target = _safe_next(next)
+    if not config.is_privacy_consent_required() or not user_needs_privacy_consent(me):
+        return RedirectResponse(target, status_code=303)
+    return render(request, conn, "privacy_consent.html", next=target)
+
+
+@router.post("/privacy/consent")
+def privacy_consent_submit(
+    request: Request,
+    agree: str = Form(""),
+    next: str = Form("/"),
+    conn: Session = Depends(get_db),
+):
+    me = require_user(request, conn)
+    target = _safe_next(next)
+    if not isinstance(agree, str) or agree.strip().lower() not in ("1", "true", "on", "yes"):
+        flash(request, "개인정보 처리방침에 동의해 주세요.", "error")
+        return render(request, conn, "privacy_consent.html", status_code=400, next=target)
+    with transaction(conn):
+        u = conn.get(User, me["id"])
+        if u is None:
+            raise HTTPException(404, "사용자를 찾을 수 없습니다.")
+        u.privacy_policy_version = config.PRIVACY_POLICY_VERSION
+        u.privacy_policy_agreed_at = now()
+    flash(request, "개인정보 처리방침에 동의하셨습니다.", "success")
+    return RedirectResponse(target, status_code=303)
