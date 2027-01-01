@@ -69,7 +69,7 @@ _CONTEST_META_YAML_NAMES = ("contest.yaml", "contest.yml")
 _CONTEST_META_INI_NAMES = ("contest.ini", "domjudge-contest.ini")
 _PROBLEMS_YAML_NAMES = ("problems.yaml", "problems.yml")
 _PROBLEM_MARKER_FILES = ("problem.yaml", "domjudge-problem.ini")
-_OJOJ_META_FILES = ("ojoj.yaml", "ojoj.yml")
+_OJOJ_META_FILES = ("oj.yaml", "oj.yml", "ojoj.yaml", "ojoj.yml")
 
 _GENERIC_WRAPPER_NAMES = {
     "contest",
@@ -554,6 +554,31 @@ def _parse_ojoj_bool(val) -> bool | None:
     if s in ("false", "no", "off", "0"):
         return False
     return None
+
+
+def _load_split_markdown_sections(raw_files: dict[str, bytes]) -> dict | None:
+    """Load split statement sections from problem_statement/{description,input,output,hint,note}.md."""
+    section_names = ("description", "input", "output", "hint", "note")
+    found: dict[str, tuple[str, bytes]] = {}
+    for base_dir in _STATEMENT_DIRS:
+        for sec in section_names:
+            cand = f"{base_dir}{sec}.md"
+            if cand in raw_files and sec not in found:
+                found[sec] = (cand, raw_files[cand])
+    if not found:
+        return None
+    collected_assets: dict[str, bytes] = {}
+    out: dict[str, object] = {sec: "" for sec in section_names}
+    for sec in section_names:
+        if sec not in found:
+            continue
+        path, raw = found[sec]
+        resolver = _StatementAssetResolver(raw_files, statement_path=path)
+        text = _rewrite_markdown_local_images(raw.decode("utf-8", "replace"), resolver)
+        out[sec] = text.replace("\r\n", "\n").strip()
+        collected_assets.update(resolver.collected)
+    out["assets"] = collected_assets
+    return out
 
 
 def _parse_ojoj_meta(raw_files: dict[str, bytes], yaml_meta: dict) -> dict:
@@ -2665,13 +2690,22 @@ def _parse_package_files(
     statement_pdf = ""
     prefer_pdf = False
 
+    split_sections = _load_split_markdown_sections(raw_files)
     md_pick = _pick_preferred_statement(raw_files, (".md", ".markdown"))
     tex_pick = _pick_preferred_statement(raw_files, (".tex",))
     html_pick = _pick_preferred_statement(raw_files, (".html", ".htm"))
     txt_pick = _pick_preferred_statement(raw_files, (".txt",))
     pdf_pick = _pick_preferred_statement(raw_files, (".pdf",), require_statement_name=True)
 
-    if md_pick is not None:
+    split_note = ""
+    if split_sections is not None:
+        description = split_sections["description"]
+        input_spec = split_sections["input"]
+        output_spec = split_sections["output"]
+        hint = split_sections["hint"]
+        split_note = split_sections["note"]
+        statement_assets = split_sections["assets"]
+    elif md_pick is not None:
         md_resolver = _StatementAssetResolver(raw_files, statement_path=md_pick[0])
         md_text = _rewrite_markdown_local_images(md_pick[1].decode("utf-8", "replace"), md_resolver)
         inferred_title, description, input_spec, output_spec, hint = _split_markdown_sections(md_text)
@@ -2719,10 +2753,16 @@ def _parse_package_files(
         prefer_pdf = False
         warnings.append(f"PDF 지문({pdf_pick[0]})이 올바른 PDF 형식(%PDF-)이 아니어서 제외했습니다.")
 
-    # Resolve title: problem.yaml -> domjudge-problem.ini -> problems.yaml -> statement title
+    # Resolve title: problem.yaml -> domjudge-problem.ini -> oj.yaml title -> problems.yaml -> statement title
     title = _extract_localized_text(yaml_meta.get("name"))
     if not title:
-        title = (ini_meta.get("name") or _extract_localized_text(pmeta.get("name")) or inferred_title or "").strip()
+        title = (
+            ini_meta.get("name")
+            or str(ojoj_meta.get("title") or "").strip()
+            or _extract_localized_text(pmeta.get("name"))
+            or inferred_title
+            or ""
+        ).strip()
     if not title:
         raise PackageImportError(
             "메타데이터 파싱",
@@ -2730,7 +2770,7 @@ def _parse_package_files(
         )
 
     # Resolve source, license, source_url
-    effective_source_override = source_override or str(ojoj_meta.get("source") or "").strip()
+    effective_source_override = source_override or str(ojoj_meta.get("source_text") or ojoj_meta.get("source") or "").strip()
     source, license_display, source_url = _resolve_source(
         source_override=effective_source_override,
         yaml_meta=yaml_meta,
@@ -2744,11 +2784,23 @@ def _parse_package_files(
     if not ojoj_source_group_path and source:
         ojoj_source_group_path = src_svc.parse_source_path(source)
     ojoj_source_code = str(ojoj_meta.get("source_code") or "").strip() or label or src_svc.extract_source_code(source)
-    ojoj_author = _extract_ojoj_author(ojoj_meta.get("author"))
-    ojoj_note = str(ojoj_meta.get("note") or "").replace("\r\n", "\n")
+    ojoj_author = _extract_ojoj_author(ojoj_meta.get("authors") or ojoj_meta.get("author"))
+    ojoj_note = str(ojoj_meta.get("note") or split_note or "").replace("\r\n", "\n")
     ojoj_category = _extract_ojoj_category(ojoj_meta.get("category"))
     ojoj_is_public = _parse_ojoj_bool(ojoj_meta.get("is_public"))
+    if ojoj_is_public is None and ojoj_meta.get("visibility") is not None:
+        vis = str(ojoj_meta.get("visibility") or "").strip().lower()
+        if vis in ("public", "공개"):
+            ojoj_is_public = True
+        elif vis in ("private", "비공개"):
+            ojoj_is_public = False
     ojoj_is_preparing = _parse_ojoj_bool(ojoj_meta.get("is_preparing"))
+    if ojoj_is_preparing is None and ojoj_meta.get("judge_status") is not None:
+        js = str(ojoj_meta.get("judge_status") or "").strip().lower()
+        if js in ("preparing", "채점 준비중", "준비중"):
+            ojoj_is_preparing = True
+        elif js in ("ready", "준비 완료", "정상"):
+            ojoj_is_preparing = False
     ojoj_no_extra_time = _parse_ojoj_bool(ojoj_meta.get("no_extra_time"))
     ojoj_prefer_pdf = _parse_ojoj_bool(ojoj_meta.get("prefer_pdf"))
     ojoj_allowed_languages = _extract_ojoj_allowed_languages(ojoj_meta.get("allowed_languages"))

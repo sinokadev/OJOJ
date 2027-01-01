@@ -1,0 +1,322 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>OJ Package Studio</title>
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" crossorigin="anonymous">
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/highlightjs/cdn-release@11.10.0/build/styles/github.min.css" crossorigin="anonymous">
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/github-markdown-css@5.8.1/github-markdown-light.min.css" crossorigin="anonymous">
+  <link rel="stylesheet" href="/static/ojpkg.css?v={{ static_version }}">
+  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js" crossorigin="anonymous"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js" crossorigin="anonymous"></script>
+  <script defer src="https://cdn.jsdelivr.net/gh/highlightjs/cdn-release@11.10.0/build/highlight.min.js" crossorigin="anonymous"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/marked@12.0.2/marked.min.js" crossorigin="anonymous"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js" crossorigin="anonymous"></script>
+  <script defer src="/static/ojpkg.js?v={{ static_version }}"></script>
+</head>
+<body>
+<div class="studio" id="studio" data-languages='{{ languages | tojson }}'>
+  <!-- Studio Toolbar (standalone, not site header) -->
+  <div class="toolbar">
+    <div class="toolbar-left">
+      <div class="brand-mark">
+        <span class="brand-badge">PKG</span>
+        <span class="brand-title">OJ Package Studio</span>
+      </div>
+      <div class="segmented" role="group" aria-label="패키지 모드">
+        <button type="button" class="seg-btn active" data-mode-btn="single">단일 문제</button>
+        <button type="button" class="seg-btn" data-mode-btn="contest">대회 패키지</button>
+      </div>
+    </div>
+    <div class="toolbar-right">
+      <span class="pill-local" title="모든 편집·미리보기·ZIP 생성/불러오기는 브라우저에서만 실행됩니다.">100% Client-Side</span>
+      <label class="btn" for="import-file">ZIP 불러오기</label>
+      <input type="file" id="import-file" accept=".zip" hidden>
+      <button type="button" class="btn btn-primary" id="export-btn">ZIP 내보내기</button>
+    </div>
+  </div>
+
+  <div class="studio-body">
+    <!-- Sidebar -->
+    <aside class="sidebar">
+      <div id="contest-sidebar" class="sidebar-section hidden">
+        <div class="sidebar-label">대회 설정 (contest.yaml)</div>
+        <div class="field-stack">
+          <input class="input" type="text" id="c-name" placeholder="대회명 (name)">
+          <input class="input" type="text" id="c-short-name" placeholder="약칭 (short-name)">
+          <div class="row-2">
+            <input class="input" type="text" id="c-duration" placeholder="진행 시간 (5:00:00)">
+            <input class="input" type="text" id="c-start-time" placeholder="시작 시각 (ISO)">
+          </div>
+        </div>
+
+        <div class="sidebar-label" style="margin-top:16px">
+          <span>문제 목록</span>
+          <button type="button" class="mini-btn" id="prob-add">+ 추가</button>
+        </div>
+        <div id="prob-list" class="prob-list"></div>
+        <div class="prob-actions">
+          <button type="button" class="mini-btn" id="prob-dup">복제</button>
+          <button type="button" class="mini-btn" id="prob-up">↑</button>
+          <button type="button" class="mini-btn" id="prob-down">↓</button>
+          <button type="button" class="mini-btn danger" id="prob-del">삭제</button>
+        </div>
+      </div>
+
+      <div class="sidebar-section">
+        <div class="sidebar-label">편집 섹션</div>
+        <nav class="side-nav">
+          <button type="button" class="side-link active" data-tab-btn="meta">
+            <span>메타 &amp; 채점 설정</span>
+            <span class="side-meta">YAML</span>
+          </button>
+          <button type="button" class="side-link" data-tab-btn="statement">
+            <span>지문 편집</span>
+            <span class="side-meta" id="nav-stmt-mode">MD</span>
+          </button>
+          <button type="button" class="side-link" data-tab-btn="testcases">
+            <span>테스트케이스</span>
+            <span class="side-meta" id="nav-tc-count">0/0</span>
+          </button>
+          <button type="button" class="side-link" data-tab-btn="files">
+            <span>검증기 / 솔루션</span>
+            <span class="side-meta" id="nav-file-count">0</span>
+          </button>
+        </nav>
+      </div>
+
+      <div class="sidebar-section sidebar-summary">
+        <div class="sidebar-label">패키지 구조 미리보기</div>
+        <pre class="tree-preview" id="tree-preview"></pre>
+      </div>
+    </aside>
+
+    <!-- Main Workspace -->
+    <main class="workspace">
+      <div class="workspace-head">
+        <div class="workspace-title-row">
+          <span class="label-chip hidden" id="ws-label-chip">A</span>
+          <h1 id="ws-title">새 문제</h1>
+        </div>
+        <div class="workspace-sub" id="ws-sub">DOMjudge / ICPC 호환 + oj.yaml</div>
+      </div>
+
+      <!-- Tab: Meta & Judging -->
+      <section class="panel" data-tab-panel="meta">
+        <div class="card">
+          <div class="card-title">기본 메타데이터 (<code>oj.yaml</code>)</div>
+          <div class="grid-2">
+            <label class="field">
+              <span>제목 <code>title</code></span>
+              <input class="input" type="text" id="p-title" placeholder="예: A+B">
+            </label>
+            <label class="field">
+              <span>출제자 <code>authors</code> <small>쉼표 구분</small></span>
+              <input class="input" type="text" id="p-authors" placeholder="예: admin, alice">
+            </label>
+          </div>
+
+          <div class="grid-4">
+            <label class="field hidden" id="p-label-wrap">
+              <span>문제 번호 <code>label</code></span>
+              <input class="input" type="text" id="p-label" placeholder="A, B, EX">
+            </label>
+            <label class="field">
+              <span>문제 구분 <code>category</code></span>
+              <select class="input" id="p-category">
+                <option value="official">공식 (official)</option>
+                <option value="unofficial">번외 (unofficial)</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>공개 여부 <code>visibility</code></span>
+              <select class="input" id="p-visibility">
+                <option value="public">공개 (public)</option>
+                <option value="private">비공개 (private)</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>채점 상태 <code>judge_status</code></span>
+              <select class="input" id="p-judge-status">
+                <option value="ready">준비 완료 (ready)</option>
+                <option value="preparing">채점 준비중 (preparing)</option>
+              </select>
+            </label>
+          </div>
+
+          <div class="grid-2">
+            <label class="field">
+              <span>출처 그룹 <code>source_group</code></span>
+              <input class="input" type="text" id="p-source-group" placeholder="예: ICPC > NCPC > 2025">
+            </label>
+            <label class="field">
+              <span>출처 문자열 <code>source_text</code></span>
+              <input class="input" type="text" id="p-source-text" placeholder="예: NCPC 2025 (A)">
+            </label>
+          </div>
+
+          <div class="lang-box">
+            <div class="field-caption">허용 언어 <code>allowed_languages</code> <small>(비어 있으면 전체 허용)</small></div>
+            <div class="chip-grid" id="p-languages">
+              {% for lid, lang in languages.items() %}
+              <label class="chip-check">
+                <input type="checkbox" value="{{ lid }}" data-lang-cb>
+                <span>{{ lang.name }} <small>({{ lid }})</small></span>
+              </label>
+              {% endfor %}
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-title">채점 설정 (<code>problem.yaml</code> / <code>domjudge-problem.ini</code>)</div>
+          <div class="grid-3">
+            <label class="field">
+              <span>시간 제한 <code>timelimit</code> (초)</span>
+              <input class="input" type="number" id="p-timelimit" step="0.01" min="0.01" max="60" value="1">
+            </label>
+            <label class="field">
+              <span>메모리 제한 <code>limits.memory</code> (MB)</span>
+              <input class="input" type="number" id="p-memory" min="16" max="4096" value="256">
+            </label>
+            <label class="field">
+              <span>검증 방식 <code>validation</code></span>
+              <select class="input" id="p-validation">
+                <option value="default">기본 비교 (default)</option>
+                <option value="custom">커스텀 / SPJ (custom)</option>
+              </select>
+            </label>
+          </div>
+          <label class="toggle-line">
+            <input type="checkbox" id="p-no-extra-time">
+            <span>추가 시간 없음 (<code>no_extra_time</code> — 언어별 시간 보정 무시)</span>
+          </label>
+        </div>
+      </section>
+
+      <!-- Tab: Statement -->
+      <section class="panel hidden" data-tab-panel="statement">
+        <div class="card">
+          <div class="card-head-row">
+            <div class="segmented" role="group" aria-label="지문 모드">
+              <button type="button" class="seg-btn active" data-stmt-btn="markdown">Markdown + TeX</button>
+              <button type="button" class="seg-btn" data-stmt-btn="pdf">PDF (problem.pdf)</button>
+            </div>
+            <div class="sec-tabs" id="sec-tabs">
+              <button type="button" class="sec-tab active" data-sec-btn="description">문제</button>
+              <button type="button" class="sec-tab" data-sec-btn="input">입력</button>
+              <button type="button" class="sec-tab" data-sec-btn="output">출력</button>
+              <button type="button" class="sec-tab" data-sec-btn="hint">힌트</button>
+              <button type="button" class="sec-tab" data-sec-btn="note">노트</button>
+            </div>
+          </div>
+
+          <div id="stmt-md-wrap" class="split-editor">
+            <div class="pane">
+              <div class="pane-head" id="editor-file-label">problem_statement/description.md</div>
+              <textarea id="sec-editor" class="code-textarea" placeholder="Markdown 및 TeX 수식($...$, $$...$$)을 입력하세요."></textarea>
+            </div>
+            <div class="pane">
+              <div class="pane-head">실시간 미리보기 (KaTeX)</div>
+              <div id="sec-preview" class="preview-box markdown-body"></div>
+            </div>
+          </div>
+
+          <div id="stmt-pdf-wrap" class="hidden">
+            <div class="pdf-drop">
+              <div>
+                <strong id="pdf-name">선택된 PDF 파일이 없습니다.</strong>
+                <div class="muted small">업로드한 파일은 <code>problem_statement/problem.pdf</code>로 패키징됩니다.</div>
+              </div>
+              <div class="actions">
+                <label class="btn" for="pdf-file">PDF 선택</label>
+                <input type="file" id="pdf-file" accept=".pdf,application/pdf" hidden>
+                <button type="button" class="btn btn-danger hidden" id="pdf-clear">제거</button>
+              </div>
+            </div>
+            <label class="field" style="margin-top:16px">
+              <span>추가 노트 <code>problem_statement/note.md</code> <small>(선택)</small></span>
+              <textarea id="pdf-note" class="code-textarea" style="min-height:140px" placeholder="PDF 지문과 함께 표시할 Markdown 노트"></textarea>
+            </label>
+          </div>
+        </div>
+      </section>
+
+      <!-- Tab: Testcases -->
+      <section class="panel hidden" data-tab-panel="testcases">
+        <div class="card">
+          <div class="card-head-row" style="flex-wrap:wrap">
+            <label class="toggle-line">
+              <input type="checkbox" id="tc-binary-b64">
+              <span>업로드한 바이너리 파일을 Base64 <code>.in</code>으로 변환</span>
+            </label>
+            <div class="actions">
+              <button type="button" class="btn btn-primary" data-tc-add="sample">+ 예제 추가</button>
+              <button type="button" class="btn btn-primary" data-tc-add="secret">+ 비공개 추가</button>
+              <label class="btn" for="tc-upload-sample">예제 업로드</label>
+              <input type="file" id="tc-upload-sample" multiple hidden>
+              <label class="btn" for="tc-upload-secret">비공개 업로드</label>
+              <input type="file" id="tc-upload-secret" multiple hidden>
+            </div>
+          </div>
+
+          <div class="tc-section">
+            <div class="tc-section-title">예제 테스트케이스 <code>data/sample/</code></div>
+            <div id="tc-list-sample" class="tc-list"></div>
+          </div>
+
+          <div class="tc-section" style="margin-top:20px">
+            <div class="tc-section-title">비공개 테스트케이스 <code>data/secret/</code></div>
+            <div id="tc-list-secret" class="tc-list"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Tab: Validators / SPJ / Solutions -->
+      <section class="panel hidden" data-tab-panel="files">
+        <div class="grid-2">
+          <div class="card">
+            <div class="card-head-row">
+              <div class="card-title" style="margin:0">Input Validators <code>input_validators/</code></div>
+              <label class="mini-btn" for="up-input_validators">+ 업로드</label>
+              <input type="file" id="up-input_validators" data-bucket-up="input_validators" multiple hidden>
+            </div>
+            <div id="bucket-input_validators" class="file-list"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-head-row">
+              <div class="card-title" style="margin:0">Output Validators / SPJ <code>output_validators/</code></div>
+              <label class="mini-btn" for="up-output_validators">+ 업로드</label>
+              <input type="file" id="up-output_validators" data-bucket-up="output_validators" multiple hidden>
+            </div>
+            <div id="bucket-output_validators" class="file-list"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-head-row">
+              <div class="card-title" style="margin:0">Accepted Solutions <code>submissions/accepted/</code></div>
+              <label class="mini-btn" for="up-submissions_accepted">+ 업로드</label>
+              <input type="file" id="up-submissions_accepted" data-bucket-up="submissions_accepted" multiple hidden>
+            </div>
+            <div id="bucket-submissions_accepted" class="file-list"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-head-row">
+              <div class="card-title" style="margin:0">Wrong Answer <code>submissions/wrong_answer/</code></div>
+              <label class="mini-btn" for="up-submissions_wrong_answer">+ 업로드</label>
+              <input type="file" id="up-submissions_wrong_answer" data-bucket-up="submissions_wrong_answer" multiple hidden>
+            </div>
+            <div id="bucket-submissions_wrong_answer" class="file-list"></div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+</div>
+
+<div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+</body>
+</html>

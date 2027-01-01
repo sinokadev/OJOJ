@@ -14,7 +14,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.middleware.sessions import SessionMiddleware
 
 from . import config, db
-from .routes import admin, board, judgehost_api, sources, web
+from .routes import admin, board, judgehost_api, ojpkg, sources, web
 from .security import (
     AdminRequired,
     LoginRequired,
@@ -210,6 +210,7 @@ def create_app() -> FastAPI:
     app.include_router(sources.router)
     app.include_router(board.router)
     app.include_router(admin.router)
+    app.include_router(ojpkg.router)
 
     @app.exception_handler(LoginRequired)
     async def login_required(request: Request, exc: LoginRequired):
