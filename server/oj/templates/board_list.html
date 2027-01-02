@@ -28,6 +28,7 @@
 </div>
 {% endif %}
 
+<div class="table-wrap">
 <table class="table board-table">
   <thead>
     <tr>
@@ -71,5 +72,6 @@
   {% endfor %}
   </tbody>
 </table>
+</div>
 {{ pagination(pg, "/board", query) }}
 {% endblock %}

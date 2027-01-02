@@ -80,6 +80,7 @@
 
 {% if contest_result.imported %}
 <h3>등록 성공 ({{ contest_result.imported | length }}개)</h3>
+<div class="table-wrap">
 <table class="table">
   <thead>
     <tr>
@@ -115,10 +116,12 @@
     {% endfor %}
   </tbody>
 </table>
+</div>
 {% endif %}
 
 {% if contest_result.failed %}
 <h3>등록 실패 ({{ contest_result.failed | length }}개)</h3>
+<div class="table-wrap">
 <table class="table">
   <thead>
     <tr>
@@ -139,6 +142,7 @@
     {% endfor %}
   </tbody>
 </table>
+</div>
 {% endif %}
 {% endif %}
 

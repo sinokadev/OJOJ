@@ -11,6 +11,7 @@
   </form>
   {% endif %}
 </div>
+<div class="table-wrap">
 <table class="table status-table" data-status-table>
   <thead>
     <tr><th class="num">제출 번호</th><th>아이디</th><th>문제</th><th>결과</th><th class="num">메모리</th><th class="num">시간</th><th>언어</th><th class="num">코드 길이</th><th>제출한 시간</th></tr>
@@ -29,6 +30,7 @@
     </tr>
   </tbody>
 </table>
+</div>
 
 {% if can_view %}
   {% if judging and judging.output_compile and (sub.result == 'CE' or (user and user.is_admin)) %}
@@ -46,6 +48,7 @@
 
   {% if runs %}
   <h2>테스트케이스별 결과 <span class="muted small">(관리자 전용 · judgehost: {{ judging.judgehost }})</span></h2>
+  <div class="table-wrap">
   <table class="table">
     <thead><tr><th class="num">#</th><th>결과</th><th class="num">시간</th><th class="num">메모리</th><th>상세</th></tr></thead>
     <tbody>
@@ -64,6 +67,7 @@
     {% endfor %}
     </tbody>
   </table>
+  </div>
   {% endif %}
 {% else %}
   <p class="muted">소스 코드는 제출자와 관리자만 볼 수 있습니다.</p>

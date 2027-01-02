@@ -40,7 +40,7 @@
 
 {% if group and edit_mode and user and user.is_admin %}
 <section class="card source-edit-card">
-  <h2 style="margin-top:0">그룹 및 노트 수정</h2>
+  <h2>그룹 및 노트 수정</h2>
   <form method="post" action="/sources/{{ group.id }}/edit" class="problem-form" style="max-width:none">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <div class="row">
@@ -70,7 +70,7 @@
     </div>
   </form>
   <form method="post" action="/sources/{{ group.id }}/delete" style="margin-top:16px; border-top:1px solid var(--border-subtle); padding-top:12px"
-        onsubmit="return confirm('이 출처 그룹과 모든 하위 그룹을 삭제할까요? 연결된 문제는 삭제되지 않고 미분류로 이동합니다.');">
+        data-confirm="이 출처 그룹과 모든 하위 그룹을 삭제할까요? 연결된 문제는 삭제되지 않고 미분류로 이동합니다.">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <button class="btn btn-danger small">그룹 삭제</button>
   </form>
@@ -161,6 +161,7 @@
   {% endif %}
 
   {% if problems %}
+  <div class="table-wrap">
   <table class="table">
     <thead>
       <tr>
@@ -182,7 +183,7 @@
           {% if user and user.is_admin and group %}
             <form method="post" action="/sources/{{ group.id }}/problems/{{ p.id }}/code" class="inline source-code-form">
               <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-              <input type="text" name="source_code" value="{{ p.source_code or '' }}" placeholder="-" aria-label="{{ p.id }}번 출처 번호" style="width:56px; height:26px; padding:2px 6px; text-align:center">
+              <input type="text" name="source_code" value="{{ p.source_code or '' }}" placeholder="-" aria-label="{{ p.id }}번 출처 번호" class="source-code-input">
               <button class="btn small" title="출처 번호 저장">저장</button>
             </form>
           {% elif p.source_code %}
@@ -215,6 +216,7 @@
     {% endfor %}
     </tbody>
   </table>
+  </div>
   {% elif group %}
   <p class="muted">이 그룹에 직접 연결된 문제가 없습니다.</p>
   {% else %}

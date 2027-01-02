@@ -13,6 +13,7 @@
   해당 사용자가 출제한 모든 문제가 삭제되면 이메일 주소는 즉시 파기되며 <code>deleted_at</code>이 기록됩니다.
   이 테이블은 일반 API 및 일반 사용자 화면에서 절대 노출되지 않습니다.
 </p>
+<div class="table-wrap">
 <table class="table">
   <thead>
     <tr>
@@ -35,8 +36,9 @@
       <td>{% if c.deleted_at %}<span class="tag">파기됨</span>{% else %}<span class="tag tag-ac">보관 중</span>{% endif %}</td>
     </tr>
   {% else %}
-    <tr><td colspan="6" class="muted">분리 보관된 저작권 연락처가 없습니다.</td></tr>
+    <tr><td colspan="6" class="empty">분리 보관된 저작권 연락처가 없습니다.</td></tr>
   {% endfor %}
   </tbody>
 </table>
+</div>
 {% endblock %}

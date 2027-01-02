@@ -11,6 +11,7 @@
   </div>
 </div>
 {% include "admin/_email_verify_bar.html" %}
+<div class="table-wrap">
 <table class="table">
   <thead>
     <tr>
@@ -43,7 +44,7 @@
       <td class="num">{{ u.solved }}</td>
       <td class="muted">{{ u.created_at }}</td>
       <td>{% if u.is_deleted %}<span class="tag">탈퇴됨</span>{% elif u.is_restricted %}<span class="tag tag-wa">제한됨</span>{% else %}<span class="muted small">정상</span>{% endif %}</td>
-      <td>{% if u.id != user.id and not u.is_deleted %}
+      <td class="actions-cell">{% if u.id != user.id and not u.is_deleted %}
         <form method="post" action="/admin/users/{{ u.id }}/toggle-admin" class="inline">
           <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
           <button class="btn small">{% if u.is_admin %}관리자 해제{% else %}관리자 지정{% endif %}</button>
@@ -57,4 +58,5 @@
   {% endfor %}
   </tbody>
 </table>
+</div>
 {% endblock %}

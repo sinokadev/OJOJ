@@ -1,20 +1,21 @@
 :root {
-  --bg: #f4f6f9;
+  --bg: #f6f8fa;
   --surface: #ffffff;
-  --surface-alt: #f8fafc;
-  --border: #e2e8f0;
-  --border-strong: #cbd5e1;
-  --text: #0f172a;
-  --muted: #64748b;
-  --primary: #2563eb;
-  --primary-hover: #1d4ed8;
-  --primary-soft: #eff6ff;
-  --danger: #dc2626;
-  --danger-soft: #fef2f2;
-  --success: #059669;
-  --radius: 10px;
-  --radius-sm: 7px;
-  --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  --surface-alt: #f6f8fa;
+  --border: #d8dee4;
+  --border-strong: #c8d1d9;
+  --text: #1f2328;
+  --muted: #656d76;
+  --primary: #0d6efd;
+  --primary-hover: #0b5ed7;
+  --primary-soft: #eef5ff;
+  --danger: #cf222e;
+  --danger-hover: #a40e26;
+  --danger-soft: #ffebe9;
+  --success: #009874;
+  --radius: 8px;
+  --radius-sm: 6px;
+  --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
   --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Noto Sans KR", sans-serif;
 }
 
@@ -50,13 +51,14 @@ code {
 }
 
 .toolbar {
-  height: 54px;
-  flex: 0 0 54px;
+  min-height: 56px;
+  flex: 0 0 auto;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
-  padding: 0 18px;
+  flex-wrap: wrap;
+  gap: 10px 12px;
+  padding: 8px 18px;
   background: var(--surface);
   border-bottom: 1px solid var(--border);
 }
@@ -64,7 +66,8 @@ code {
 .toolbar-left, .toolbar-right {
   display: flex;
   align-items: center;
-  gap: 12px;
+  flex-wrap: wrap;
+  gap: 10px 12px;
 }
 
 .brand-mark {
@@ -118,6 +121,7 @@ code {
   font-weight: 600;
   color: var(--muted);
   cursor: pointer;
+  white-space: nowrap;
   transition: all 0.12s ease;
 }
 
@@ -133,8 +137,8 @@ code {
   align-items: center;
   justify-content: center;
   gap: 6px;
-  height: 32px;
-  padding: 0 12px;
+  height: 36px;
+  padding: 0 14px;
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-sm);
   background: var(--surface);
@@ -143,6 +147,7 @@ code {
   font-size: 13px;
   font-weight: 600;
   cursor: pointer;
+  white-space: nowrap;
   transition: background 0.12s ease, border-color 0.12s ease;
 }
 
@@ -157,17 +162,20 @@ code {
   border-color: var(--primary-hover);
 }
 .btn-danger {
-  color: var(--danger);
-  border-color: #fecaca;
-  background: var(--surface);
+  background: var(--danger);
+  border-color: var(--danger);
+  color: #fff;
 }
-.btn-danger:hover { background: var(--danger-soft); }
+.btn-danger:hover {
+  background: var(--danger-hover);
+  border-color: var(--danger-hover);
+}
 
 .mini-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  height: 24px;
+  height: 28px;
   padding: 0 8px;
   border: 1px solid var(--border-strong);
   border-radius: 5px;
@@ -176,6 +184,7 @@ code {
   font-size: 12px;
   font-weight: 600;
   cursor: pointer;
+  white-space: nowrap;
 }
 .mini-btn:hover { background: #f1f5f9; }
 .mini-btn.danger { color: var(--danger); border-color: #fecaca; }
@@ -374,7 +383,7 @@ code {
 
 .input {
   width: 100%;
-  height: 34px;
+  height: 36px;
   padding: 0 10px;
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-sm);
@@ -387,7 +396,7 @@ code {
 }
 .input:focus {
   border-color: var(--primary);
-  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.12);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--primary) 16%, transparent);
 }
 
 .lang-box {

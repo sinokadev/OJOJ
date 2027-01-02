@@ -21,6 +21,7 @@
     번외 <span class="tab-count">{{ counts.UNOFFICIAL }}</span>
   </a>
 </nav>
+<div class="table-wrap">
 <table class="table">
   <thead>
     <tr><th class="num">문제</th><th>제목</th><th>출처</th><th class="num">맞힌 사람</th><th class="num">제출</th><th class="num">정답 비율</th></tr>
@@ -53,5 +54,6 @@
   {% endfor %}
   </tbody>
 </table>
+</div>
 {{ pagination(pg, "/problems", query) }}
 {% endblock %}
