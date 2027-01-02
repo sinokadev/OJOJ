@@ -312,6 +312,19 @@ def _m021_privacy_policy_consent(session: Session) -> None:
         session.execute(text("ALTER TABLE users ADD COLUMN privacy_policy_agreed_at TEXT DEFAULT NULL"))
 
 
+def _m022_user_withdrawal(session: Session) -> None:
+    cols = _table_columns(session, "users")
+    if "is_deleted" not in cols:
+        session.execute(text("ALTER TABLE users ADD COLUMN is_deleted INTEGER NOT NULL DEFAULT 0"))
+    if "deleted_at" not in cols:
+        session.execute(text("ALTER TABLE users ADD COLUMN deleted_at TEXT DEFAULT NULL"))
+    bind = session.get_bind()
+    Base.metadata.create_all(
+        bind=bind,
+        tables=[Base.metadata.tables["problem_copyright_contacts"]],
+    )
+
+
 MIGRATIONS: list[tuple[str, str, Callable[[Session], None]]] = [
     ("001", "user_profile_columns", _m001_user_profile_columns),
     ("002", "problem_category_and_special_judge", _m002_problem_category_and_special_judge),
@@ -334,6 +347,7 @@ MIGRATIONS: list[tuple[str, str, Callable[[Session], None]]] = [
     ("019", "board_comments", _m019_board_comments),
     ("020", "email_verification", _m020_email_verification),
     ("021", "privacy_policy_consent", _m021_privacy_policy_consent),
+    ("022", "user_withdrawal", _m022_user_withdrawal),
 ]
 
 

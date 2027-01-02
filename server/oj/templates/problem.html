@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_macros.html" import user_link with context %}
+{% from "_macros.html" import user_link, user_name with context %}
 {% block title %}{{ p.id }}번: {{ p.title }} - {{ site_name }}{% endblock %}
 {% block head_extra %}
 {% if show_pdf %}
@@ -133,7 +133,7 @@
   <h2>출제자</h2>
   <p>
     {%- for a in authors -%}
-      {%- if a.url %}{{ user_link(a.name) }}{% else %}{{ a.name }}{% endif -%}
+      {%- if a.is_deleted %}{{ user_name(a.name, is_deleted=True) }}{% elif a.url %}{{ user_link(a.name) }}{% else %}{{ a.name }}{% endif -%}
       {%- if not loop.last %}, {% endif -%}
     {%- endfor -%}
   </p>

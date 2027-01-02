@@ -490,7 +490,8 @@ def is_account_setup_required() -> bool:
     return bool(ec["require_account_setup"])
 
 
-PRIVACY_POLICY_VERSION = "2027-01-01"
+PRIVACY_POLICY_VERSION = "2027-01-01.2"
+WITHDRAWN_USER_LABEL = "탈퇴된 사용자"
 
 
 def get_privacy_config() -> dict:

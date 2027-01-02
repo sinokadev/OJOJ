@@ -26,15 +26,23 @@
 <a class="{{ _cls }}{% if extra_class %} {{ extra_class }}{% endif %}" href="/problems/{{ problem_id }}"{% if title %} title="{{ title }}"{% endif %}>{{ label if label is not none else problem_id }}</a>
 {%- endmacro %}
 
-{% macro user_name(username, restricted=None, extra_class="") -%}
+{% macro user_name(username, restricted=None, extra_class="", is_deleted=False) -%}
+{%- if is_deleted -%}
+<span class="user-withdrawn{% if extra_class %} {{ extra_class }}{% endif %}">{{ WITHDRAWN_USER_LABEL }}</span>
+{%- else -%}
 {%- set _restricted = restricted if restricted is not none else (restricted_users if restricted_users is defined else ()) -%}
 {%- set _is_restricted = (username or '').lower() in _restricted -%}
 <span class="{% if _is_restricted %}user-restricted{% endif %}{% if extra_class %} {{ extra_class }}{% endif %}">{{ username }}</span>
+{%- endif -%}
 {%- endmacro %}
 
-{% macro user_link(username, label=None, restricted=None, extra_class="") -%}
+{% macro user_link(username, label=None, restricted=None, extra_class="", is_deleted=False) -%}
+{%- if is_deleted -%}
+<span class="user-withdrawn{% if extra_class %} {{ extra_class }}{% endif %}">{{ WITHDRAWN_USER_LABEL }}</span>
+{%- else -%}
 {%- set _restricted = restricted if restricted is not none else (restricted_users if restricted_users is defined else ()) -%}
 {%- set _is_restricted = (username or '').lower() in _restricted -%}
 {%- set _cls = (('user-restricted ' if _is_restricted else '') ~ extra_class).strip() -%}
 <a{% if _cls %} class="{{ _cls }}"{% endif %} href="/users/{{ username }}">{{ label if label is not none else username }}</a>
+{%- endif -%}
 {%- endmacro %}

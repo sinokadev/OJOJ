@@ -18,7 +18,7 @@ from sqlalchemy.orm import Session
 from .. import assets, config, db as db_mod, judging, mailer, ratelimit, sources as src_svc, testcases
 from ..db import get_db, now, transaction
 from ..markdown_render import render_markdown
-from ..models import Judgehost, Judging, JudgingRun, Problem, Submission, Testcase, User
+from ..models import EmailToken, Judgehost, Judging, JudgingRun, Problem, ProblemCopyrightContact, Submission, Testcase, User
 from ..security import (
     MAX_PASSWORD_LEN,
     MIN_PASSWORD_LEN,
@@ -131,14 +131,83 @@ def parse_author_names(raw: str | None) -> list[str]:
     return names
 
 
+def withdrawn_username(user_id: int) -> str:
+    """Return the anonymized placeholder username stored for a withdrawn user."""
+    return f"__withdrawn_{int(user_id)}"
+
+
+def find_authored_problems(conn: Session, username: str) -> list[Problem]:
+    """Return all problems whose author list includes username (case-insensitive)."""
+    target = (username or "").strip().lower()
+    if not target:
+        return []
+    candidates = conn.scalars(select(Problem).where(Problem.author != "")).all()
+    return [
+        p for p in candidates
+        if any(a.lower() == target for a in parse_author_names(p.author))
+    ]
+
+
+def replace_problem_author(problem: Problem, old_username: str, new_username: str) -> None:
+    """Replace old_username token in problem.author with new_username (preserving other authors)."""
+    target = (old_username or "").strip().lower()
+    if not target:
+        return
+    updated: list[str] = []
+    seen: set[str] = set()
+    for name in parse_author_names(problem.author):
+        mapped = new_username if name.lower() == target else name
+        key = mapped.lower()
+        if key not in seen:
+            seen.add(key)
+            updated.append(mapped)
+    problem.author = ", ".join(updated)
+
+
+def purge_copyright_contacts_if_no_problems(conn: Session, author_names: list[str]) -> int:
+    """Purge separated copyright emails for withdrawn authors who no longer have any problems.
+
+    Must be called after deleting a problem inside the same transaction.
+    """
+    if not author_names:
+        return 0
+    seen_ids: set[int] = set()
+    purged = 0
+    ts = now()
+    for raw_name in author_names:
+        name = (raw_name or "").strip()
+        if not name:
+            continue
+        u = conn.scalar(select(User).where(User.username == name, User.is_deleted == 1))
+        if u is None or u.id in seen_ids:
+            continue
+        seen_ids.add(u.id)
+        if find_authored_problems(conn, u.username):
+            continue
+        contacts = conn.scalars(
+            select(ProblemCopyrightContact).where(
+                ProblemCopyrightContact.user_id == u.id,
+                ProblemCopyrightContact.deleted_at.is_(None),
+            )
+        ).all()
+        for c in contacts:
+            c.email = ""
+            c.deleted_at = ts
+            purged += 1
+    return purged
+
+
 def resolve_problem_authors(conn: Session, raw: str | None) -> list[dict]:
     authors: list[dict] = []
     for name in parse_author_names(raw):
-        uname = conn.scalar(select(User.username).where(User.username == name))
-        if uname is not None:
-            authors.append({"name": uname, "url": f"/users/{quote(uname, safe='')}"})
+        u = conn.scalar(select(User).where(User.username == name))
+        if u is not None:
+            if u.is_deleted:
+                authors.append({"name": config.WITHDRAWN_USER_LABEL, "is_deleted": True, "url": None})
+            else:
+                authors.append({"name": u.username, "is_deleted": False, "url": f"/users/{quote(u.username, safe='')}"})
         else:
-            authors.append({"name": name, "url": None})
+            authors.append({"name": name, "is_deleted": False, "url": None})
     return authors
 
 
@@ -597,7 +666,7 @@ def site_status(request: Request, conn: Session = Depends(get_db)):
             or 0
         )
 
-    user_count = conn.scalar(select(func.count(User.id))) or 0
+    user_count = conn.scalar(select(func.count(User.id)).where(User.is_deleted == 0)) or 0
 
     stats = {
         "available_judges": available_judges,
@@ -631,6 +700,7 @@ def submission_list(
     if problem_id.strip().isdigit():
         conds.append(Submission.problem_id == int(problem_id))
     if user.strip():
+        conds.append(User.is_deleted == 0)
         conds.append(User.username == user.strip())
     if language in config.LANGUAGES:
         conds.append(Submission.language == language)
@@ -664,6 +734,7 @@ def submission_list(
             Submission.code_length,
             Submission.submitted_at,
             User.username,
+            User.is_deleted.label("user_is_deleted"),
             Problem.title,
         )
         .join(User, User.id == Submission.user_id)
@@ -751,7 +822,7 @@ def submissions_poll(request: Request, ids: str = "", conn: Session = Depends(ge
 def submission_detail(request: Request, submission_id: int, conn: Session = Depends(get_db)):
     me = current_user(request, conn)
     row = conn.execute(
-        select(Submission, User.username, Problem.title, Problem.is_public)
+        select(Submission, User.username, User.is_deleted.label("user_is_deleted"), Problem.title, Problem.is_public)
         .join(User, User.id == Submission.user_id)
         .join(Problem, Problem.id == Submission.problem_id)
         .where(Submission.id == submission_id)
@@ -772,6 +843,7 @@ def submission_detail(request: Request, submission_id: int, conn: Session = Depe
         "submitted_at": sub_obj.submitted_at,
         "judged_at": sub_obj.judged_at,
         "username": row.username,
+        "user_is_deleted": bool(row.user_is_deleted),
         "title": row.title,
         "is_public": row.is_public,
     }
@@ -921,6 +993,8 @@ def user_profile(request: Request, username: str, conn: Session = Depends(get_db
     profile = conn.scalar(select(User).where(User.username == username))
     if profile is None:
         raise HTTPException(404, "사용자를 찾을 수 없습니다.")
+    if profile.is_deleted:
+        raise HTTPException(404, "탈퇴한 사용자입니다.")
 
     public_only = not (me and me["is_admin"])
     pub_cond = [Problem.is_public == 1] if public_only else []
@@ -1022,6 +1096,7 @@ def profile_settings_form(request: Request, conn: Session = Depends(get_db)):
     assert row is not None
     avatar = gravatar_url(row.email, row.username, size=160)
     ec = config.get_email_config()
+    authored_count = len(find_authored_problems(conn, row.username))
     return render(
         request,
         conn,
@@ -1031,7 +1106,66 @@ def profile_settings_form(request: Request, conn: Session = Depends(get_db)):
         email_enabled=ec["enabled"],
         has_password=bool((row.password_hash or "").strip()),
         email_required=config.is_email_verification_required() or config.is_account_setup_required(),
+        has_authored_problems=authored_count > 0,
+        authored_problem_count=authored_count,
     )
+
+
+@router.post("/settings/withdraw")
+def withdraw_account(request: Request, conn: Session = Depends(get_db)):
+    """Immediately withdraw the currently logged-in user (soft delete, PII purge, copyright email separation)."""
+    me = require_user(request, conn)
+    with transaction(conn):
+        u = conn.get(User, me["id"])
+        if u is None or u.is_deleted:
+            request.session.clear()
+            return RedirectResponse("/", status_code=303)
+
+        ts = now()
+        orig_username = u.username
+        orig_email = (u.email or "").strip().lower()
+        anon_username = withdrawn_username(u.id)
+
+        authored_problems = find_authored_problems(conn, orig_username)
+        # Separate original email ONLY if the user has authored 1 or more problems
+        if authored_problems and orig_email:
+            conn.add(
+                ProblemCopyrightContact(
+                    user_id=u.id,
+                    email=orig_email,
+                    created_at=ts,
+                    deleted_at=None,
+                )
+            )
+
+        # Anonymize author reference on authored problems so future users cannot inherit them
+        for prob in authored_problems:
+            replace_problem_author(prob, orig_username, anon_username)
+
+        # Delete any issued email tokens containing the user's email
+        tokens = conn.scalars(select(EmailToken).where(EmailToken.user_id == u.id)).all()
+        for tok in tokens:
+            conn.delete(tok)
+
+        # Purge PII fields while preserving the users.id PK for FK integrity
+        u.username = anon_username
+        u.password_hash = ""
+        u.email = ""
+        u.email_verified = 0
+        u.email_verified_at = None
+        u.bio = ""
+        u.is_admin = 0
+        u.submit_ban_until = None
+        u.submit_banned = 0
+        u.login_banned = 1
+        u.privacy_policy_version = ""
+        u.privacy_policy_agreed_at = None
+        u.is_deleted = 1
+        u.deleted_at = ts
+
+    request.session.clear()
+    flash(request, "회원 탈퇴가 완료되었습니다. 그동안 이용해 주셔서 감사합니다.", "info")
+    return RedirectResponse("/", status_code=303)
 
 
 @router.post("/settings/profile")
@@ -1249,7 +1383,7 @@ def login(
         flash(request, "아이디 또는 비밀번호가 올바르지 않습니다.", "error")
         return render(request, conn, "login.html", next=_safe_next(next), username=uname, email_enabled=ec["enabled"])
     user_obj = conn.scalar(select(User).where(User.username == uname))
-    if user_obj is None or not verify_password(password, user_obj.password_hash):
+    if user_obj is None or user_obj.is_deleted or not verify_password(password, user_obj.password_hash):
         flash(request, "아이디 또는 비밀번호가 올바르지 않습니다.", "error")
         return render(request, conn, "login.html", next=_safe_next(next), username=uname, email_enabled=ec["enabled"])
     if user_obj.login_banned:
@@ -1418,7 +1552,7 @@ def verify_email(request: Request, token: str = "", conn: Session = Depends(get_
         return RedirectResponse("/", status_code=303)
     with transaction(conn):
         u = conn.get(User, tok.user_id)
-        if u is None:
+        if u is None or u.is_deleted:
             flash(request, "사용자를 찾을 수 없습니다.", "error")
             return RedirectResponse("/", status_code=303)
         u.email = tok.email
@@ -1477,7 +1611,8 @@ def forgot_password_submit(
         ratelimit.check_rate_limit("forgot_pw_id", ident.lower()[:120], limit=3, window_seconds=600)
         u = conn.scalar(
             select(User).where(
-                or_(User.username == ident, func.lower(User.email) == ident.lower())
+                User.is_deleted == 0,
+                or_(User.username == ident, func.lower(User.email) == ident.lower()),
             )
         )
         if u is not None and (u.email or "").strip():
@@ -1530,7 +1665,7 @@ def reset_password_submit(
     pw_hash = hash_password(new_password)
     with transaction(conn):
         u = conn.get(User, consumed.user_id)
-        if u is None:
+        if u is None or u.is_deleted:
             flash(request, "사용자를 찾을 수 없습니다.", "error")
             return RedirectResponse("/login", status_code=303)
         u.password_hash = pw_hash

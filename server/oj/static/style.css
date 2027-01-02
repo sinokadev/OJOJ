@@ -1609,6 +1609,24 @@ body.privacy-locked {
   gap: var(--sp-2);
   margin-top: var(--sp-2);
 }
+.user-withdrawn {
+  color: var(--muted);
+  font-style: normal;
+}
+.withdraw-section {
+  padding-top: var(--sp-4);
+  border-top: 1px solid var(--border-subtle);
+}
+.withdraw-modal {
+  max-width: 560px;
+}
+.withdraw-copyright-notice {
+  margin-top: var(--sp-2);
+  padding: var(--sp-2) var(--sp-3);
+  border-left: 3px solid var(--danger, #dc2626);
+  background: var(--surface);
+  border-radius: 4px;
+}
 
 /* Responsive */
 @media (max-width: 720px) {

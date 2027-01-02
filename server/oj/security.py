@@ -123,7 +123,7 @@ def current_user(request: Request, db: Session) -> dict | None:
     if not uid:
         return None
     user = db.get(User, int(uid))
-    if user is None:
+    if user is None or user.is_deleted:
         request.session.pop("uid", None)
         request.session.pop("pw_sig", None)
         return None

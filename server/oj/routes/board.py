@@ -54,7 +54,7 @@ def _parse_optional_problem_id(
     return pid, None
 
 
-def _get_post_bundle(db: Session, post_id: int) -> tuple[BoardPost, str, Problem | None, int]:
+def _get_post_bundle(db: Session, post_id: int) -> tuple[BoardPost, str, bool, Problem | None, int]:
     like_cnt_sq = (
         select(func.count(BoardPostLike.user_id))
         .where(BoardPostLike.post_id == BoardPost.id)
@@ -62,15 +62,15 @@ def _get_post_bundle(db: Session, post_id: int) -> tuple[BoardPost, str, Problem
         .scalar_subquery()
     )
     row = db.execute(
-        select(BoardPost, User.username, Problem, like_cnt_sq.label("like_count"))
+        select(BoardPost, User.username, User.is_deleted, Problem, like_cnt_sq.label("like_count"))
         .join(User, User.id == BoardPost.user_id)
         .outerjoin(Problem, Problem.id == BoardPost.problem_id)
         .where(BoardPost.id == post_id)
     ).first()
     if row is None:
         raise HTTPException(404, "게시글을 찾을 수 없습니다.")
-    post_obj, username, prob_obj, like_count = row
-    return post_obj, username, prob_obj, int(like_count or 0)
+    post_obj, username, user_is_deleted, prob_obj, like_count = row
+    return post_obj, username, bool(user_is_deleted), prob_obj, int(like_count or 0)
 
 
 def _visible_problem_fields(prob: Problem | None, user: dict | None) -> tuple[int | None, str | None]:
@@ -103,7 +103,7 @@ def board_list(
             or_(
                 BoardPost.title.like(like_pat),
                 BoardPost.content.like(like_pat),
-                User.username.like(like_pat),
+                (User.is_deleted == 0) & User.username.like(like_pat),
             )
         )
 
@@ -143,6 +143,7 @@ def board_list(
         select(
             BoardPost,
             User.username,
+            User.is_deleted,
             Problem,
             like_cnt_sq.label("like_count"),
             comment_cnt_sq.label("comment_count"),
@@ -156,13 +157,14 @@ def board_list(
     ).all()
 
     posts = []
-    for post_obj, username, prob_obj, like_count, comment_count in rows:
+    for post_obj, username, user_is_deleted, prob_obj, like_count, comment_count in rows:
         vis_pid, vis_ptitle = _visible_problem_fields(prob_obj, user)
         posts.append(
             {
                 "id": post_obj.id,
                 "title": post_obj.title,
                 "username": username,
+                "user_is_deleted": bool(user_is_deleted),
                 "is_pinned": bool(post_obj.is_pinned),
                 "like_count": int(like_count or 0),
                 "comment_count": int(comment_count or 0),
@@ -312,7 +314,7 @@ def board_detail(
     db: Session = Depends(get_db),
 ):
     user = current_user(request, db)
-    post_obj, username, prob_obj, like_count = _get_post_bundle(db, post_id)
+    post_obj, username, user_is_deleted, prob_obj, like_count = _get_post_bundle(db, post_id)
     vis_pid, vis_ptitle = _visible_problem_fields(prob_obj, user)
 
     liked = False
@@ -329,6 +331,7 @@ def board_detail(
         "board": board_code,
         "user_id": post_obj.user_id,
         "username": username,
+        "user_is_deleted": user_is_deleted,
         "title": post_obj.title,
         "content": post_obj.content,
         "problem_id": vis_pid,
@@ -341,7 +344,7 @@ def board_detail(
     }
 
     comment_rows = db.execute(
-        select(BoardComment, User.username)
+        select(BoardComment, User.username, User.is_deleted)
         .join(User, User.id == BoardComment.user_id)
         .where(BoardComment.post_id == post_id)
         .order_by(BoardComment.id.asc())
@@ -351,12 +354,13 @@ def board_detail(
             "id": c.id,
             "user_id": c.user_id,
             "username": c_username,
+            "user_is_deleted": bool(c_is_deleted),
             "content": c.content,
             "created_at": c.created_at,
             "updated_at": c.updated_at,
             "can_delete": bool(user and (user["is_admin"] or user["id"] == c.user_id)),
         }
-        for c, c_username in comment_rows
+        for c, c_username, c_is_deleted in comment_rows
     ]
 
     return render(
@@ -379,7 +383,7 @@ def board_edit_form(
     db: Session = Depends(get_db),
 ):
     user = require_user(request, db)
-    post_obj, _, prob_obj, _ = _get_post_bundle(db, post_id)
+    post_obj, _, _, prob_obj, _ = _get_post_bundle(db, post_id)
     if not (user["is_admin"] or user["id"] == post_obj.user_id):
         raise HTTPException(403, "게시글을 수정할 권한이 없습니다.")
 
@@ -415,7 +419,7 @@ def board_edit_submit(
     db: Session = Depends(get_db),
 ):
     user = require_user(request, db)
-    post_obj, _, _, _ = _get_post_bundle(db, post_id)
+    post_obj, _, _, _, _ = _get_post_bundle(db, post_id)
     if not (user["is_admin"] or user["id"] == post_obj.user_id):
         raise HTTPException(403, "게시글을 수정할 권한이 없습니다.")
 

@@ -19,7 +19,7 @@ from sqlalchemy.orm import Session
 from .. import assets, config, judging, mailer, problem_package, ratelimit, sources as src_svc, testcases
 from ..db import get_db, next_problem_id, now, transaction
 from ..markdown_render import render_markdown
-from ..models import Judgehost, Problem, Submission, Testcase, User
+from ..models import Judgehost, Problem, ProblemCopyrightContact, Submission, Testcase, User
 from ..security import flash, require_admin, safe_next_url, verify_csrf
 from ..templating import render
 
@@ -115,7 +115,13 @@ def _normalize_authors(raw: str) -> str:
 
 
 def _all_usernames(conn: Session) -> list[str]:
-    return list(conn.scalars(select(User.username).order_by(func.lower(User.username))))
+    return list(
+        conn.scalars(
+            select(User.username)
+            .where(User.is_deleted == 0)
+            .order_by(func.lower(User.username))
+        )
+    )
 
 
 def _get_problem(conn: Session, problem_id: int) -> Problem:
@@ -790,16 +796,24 @@ def delete_problem(
     confirm: str = Form(""),
     conn: Session = Depends(get_db),
 ):
+    from .web import parse_author_names, purge_copyright_contacts_if_no_problems
+
     require_admin(request, conn)
     p = _get_problem(conn, problem_id)
     if confirm != str(problem_id):
         flash(request, "삭제하려면 문제 번호를 정확히 입력해 주세요.", "error")
         return RedirectResponse(f"/admin/problems/{problem_id}/edit", status_code=303)
+    author_names = parse_author_names(p.author)
     with transaction(conn):
         conn.delete(p)
+        conn.flush()
+        purged = purge_copyright_contacts_if_no_problems(conn, author_names)
     testcases.delete_problem_files(problem_id)
     assets.delete_problem_assets(problem_id)
-    flash(request, f"{problem_id}번 문제를 삭제했습니다.", "success")
+    msg = f"{problem_id}번 문제를 삭제했습니다."
+    if purged:
+        msg += f" (출제자 저작권 연락처 {purged}건 파기 완료)"
+    flash(request, msg, "success")
     return RedirectResponse("/admin", status_code=303)
 
 
@@ -1073,6 +1087,8 @@ def _load_users_with_restrictions(conn: Session) -> list[dict]:
             User.email,
             User.email_verified,
             User.is_admin,
+            User.is_deleted,
+            User.deleted_at,
             User.submit_ban_until,
             User.submit_banned,
             User.login_banned,
@@ -1193,6 +1209,23 @@ def users(request: Request, conn: Session = Depends(get_db)):
     me = require_admin(request, conn)
     rows = _load_users_with_restrictions(conn)
     return render(request, conn, "admin/users.html", users=rows, verify_next="/admin/users", **_admin_verify_ctx(request, me))
+
+
+@router.get("/copyright-contacts")
+def copyright_contacts(request: Request, conn: Session = Depends(get_db)):
+    """Admin-only view for separated problem-author copyright contact emails."""
+    me = require_admin(request, conn)
+    rows = conn.scalars(
+        select(ProblemCopyrightContact).order_by(ProblemCopyrightContact.id.desc())
+    ).all()
+    return render(
+        request,
+        conn,
+        "admin/copyright_contacts.html",
+        contacts=rows,
+        verify_next="/admin/copyright-contacts",
+        **_admin_verify_ctx(request, me),
+    )
 
 
 @router.get("/restrictions")

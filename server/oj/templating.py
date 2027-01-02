@@ -89,6 +89,7 @@ templates.env.globals.update(
     RESULTS=config.RESULTS,
     PROBLEM_CATEGORIES=config.PROBLEM_CATEGORIES,
     VALIDATOR_LANGS=config.VALIDATOR_LANGS,
+    WITHDRAWN_USER_LABEL=config.WITHDRAWN_USER_LABEL,
 )
 
 
@@ -129,11 +130,12 @@ def get_restricted_usernames(db: Session) -> set[str]:
     now_str = db_now()
     rows = db.scalars(
         select(User.username).where(
+            User.is_deleted == 0,
             or_(
                 User.login_banned == 1,
                 User.submit_banned == 1,
                 User.submit_ban_until > now_str,
-            )
+            ),
         )
     )
     return {name.lower() for name in rows if name}

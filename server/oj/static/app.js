@@ -934,4 +934,31 @@ document.addEventListener("DOMContentLoaded", () => {
       tick();
     }
   }
+
+  // Immediate account withdrawal confirmation modal on /settings/profile
+  const withdrawModal = document.querySelector("[data-withdraw-modal]");
+  if (withdrawModal) {
+    const openBtns = document.querySelectorAll("[data-withdraw-open]");
+    const closeBtns = withdrawModal.querySelectorAll("[data-withdraw-close]");
+    const openModal = () => {
+      withdrawModal.classList.remove("hidden");
+      document.body.classList.add("privacy-locked");
+      const firstBtn = withdrawModal.querySelector("[data-withdraw-close]");
+      if (firstBtn) firstBtn.focus();
+    };
+    const closeModal = () => {
+      withdrawModal.classList.add("hidden");
+      document.body.classList.remove("privacy-locked");
+    };
+    openBtns.forEach((btn) => btn.addEventListener("click", openModal));
+    closeBtns.forEach((btn) => btn.addEventListener("click", closeModal));
+    withdrawModal.addEventListener("click", (e) => {
+      if (e.target === withdrawModal) closeModal();
+    });
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape" && !withdrawModal.classList.contains("hidden")) {
+        closeModal();
+      }
+    });
+  }
 });

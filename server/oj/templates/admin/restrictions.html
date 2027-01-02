@@ -54,7 +54,7 @@
         {% endif %}
       </td>
       <td class="num">{{ u.id }}</td>
-      <td>{{ user_link(u.username) }}</td>
+      <td>{{ user_link(u.username, is_deleted=u.is_deleted) }}</td>
       <td>{% if u.is_admin %}<span class="tag tag-ac">관리자</span>{% else %}사용자{% endif %}</td>
       <td>
         {% if u.login_banned %}<span class="tag tag-wa">로그인 불가</span>{% endif %}

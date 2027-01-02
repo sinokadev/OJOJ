@@ -60,7 +60,7 @@
         <a class="board-title-link" href="/board/{{ post.id }}">{{ post.title }}</a>
         {% if post.comment_count > 0 %}<span class="board-comment-count">[{{ post.comment_count }}]</span>{% endif %}
       </td>
-      <td>{{ user_link(post.username) }}</td>
+      <td>{{ user_link(post.username, is_deleted=post.user_is_deleted) }}</td>
       <td class="num">
         <span class="board-like-count {% if post.like_count > 0 %}has-likes{% endif %}">♥ {{ post.like_count }}</span>
       </td>

@@ -31,7 +31,7 @@
 </div>
 
 <div class="post-meta">
-  <span>작성자: <b>{{ user_link(post.username) }}</b></span>
+  <span>작성자: <b>{{ user_link(post.username, is_deleted=post.user_is_deleted) }}</b></span>
   <span class="muted">·</span>
   <span class="muted">작성일: {{ post.created_at }}</span>
   {% if post.updated_at and post.updated_at != post.created_at %}
@@ -81,7 +81,7 @@
       {% for c in comments %}
         <div class="comment-item" id="comment-{{ c.id }}">
           <div class="comment-head">
-            <b>{{ user_link(c.username) }}</b>
+            <b>{{ user_link(c.username, is_deleted=c.user_is_deleted) }}</b>
             <span class="muted small">{{ c.created_at }}</span>
             {% if c.can_delete %}
               <form method="post" action="/board/{{ post.id }}/comments/{{ c.id }}/delete" class="inline" style="margin-left:auto" data-confirm="이 댓글을 삭제할까요?">

@@ -5,6 +5,7 @@
 <div class="page-head">
   <h1>사용자</h1>
   <div class="actions">
+    <a class="btn" href="/admin/copyright-contacts">저작권 연락처</a>
     <a class="btn" href="/admin/restrictions">제한 관리</a>
     <a class="btn" href="/admin">관리 대시보드</a>
   </div>
@@ -28,7 +29,7 @@
   {% for u in users %}
     <tr>
       <td class="num">{{ u.id }}</td>
-      <td>{{ user_link(u.username) }}</td>
+      <td>{{ user_link(u.username, is_deleted=u.is_deleted) }}</td>
       <td class="small">
         {% if u.email %}
           {{ u.email }}
@@ -41,8 +42,8 @@
       <td class="num">{{ u.submit_count }}</td>
       <td class="num">{{ u.solved }}</td>
       <td class="muted">{{ u.created_at }}</td>
-      <td>{% if u.is_restricted %}<span class="tag tag-wa">제한됨</span>{% else %}<span class="muted small">정상</span>{% endif %}</td>
-      <td>{% if u.id != user.id %}
+      <td>{% if u.is_deleted %}<span class="tag">탈퇴됨</span>{% elif u.is_restricted %}<span class="tag tag-wa">제한됨</span>{% else %}<span class="muted small">정상</span>{% endif %}</td>
+      <td>{% if u.id != user.id and not u.is_deleted %}
         <form method="post" action="/admin/users/{{ u.id }}/toggle-admin" class="inline">
           <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
           <button class="btn small">{% if u.is_admin %}관리자 해제{% else %}관리자 지정{% endif %}</button>

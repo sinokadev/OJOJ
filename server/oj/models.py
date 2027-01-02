@@ -34,6 +34,8 @@ class User(Base):
     login_banned: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
     privacy_policy_version: Mapped[str] = mapped_column(Text, nullable=False, default="", server_default="")
     privacy_policy_agreed_at: Mapped[str | None] = mapped_column(Text, nullable=True, default=None)
+    is_deleted: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    deleted_at: Mapped[str | None] = mapped_column(Text, nullable=True, default=None)
     created_at: Mapped[str] = mapped_column(Text, nullable=False)
 
     submissions: Mapped[list[Submission]] = relationship(back_populates="user", cascade="all, delete-orphan")
@@ -41,6 +43,9 @@ class User(Base):
     board_likes: Mapped[list[BoardPostLike]] = relationship(back_populates="user", cascade="all, delete-orphan")
     board_comments: Mapped[list[BoardComment]] = relationship(back_populates="user", cascade="all, delete-orphan")
     email_tokens: Mapped[list[EmailToken]] = relationship(back_populates="user", cascade="all, delete-orphan")
+    copyright_contacts: Mapped[list[ProblemCopyrightContact]] = relationship(
+        back_populates="user", cascade="all, delete-orphan"
+    )
 
 
 class SourceGroup(Base):
@@ -297,6 +302,23 @@ class EmailToken(Base):
     created_at: Mapped[str] = mapped_column(Text, nullable=False)
 
     user: Mapped[User] = relationship(back_populates="email_tokens")
+
+
+class ProblemCopyrightContact(Base):
+    """Separately stored original email for withdrawn problem authors (admin-only access)."""
+
+    __tablename__ = "problem_copyright_contacts"
+    __table_args__ = (
+        Index("idx_problem_copyright_contacts_user", "user_id"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    user_id: Mapped[int] = mapped_column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    email: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[str] = mapped_column(Text, nullable=False)
+    deleted_at: Mapped[str | None] = mapped_column(Text, nullable=True, default=None)
+
+    user: Mapped[User] = relationship(back_populates="copyright_contacts")
 
 
 class SchemaMigration(Base):
